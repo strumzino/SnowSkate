@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 
 // The game's own menu and HUD visibility (UI/Foundations/State/DelMar_UI_ScreenData), which
 // ReSkate's nametags and chat follow: both stay off screen in the main and pause menus and
@@ -21,4 +22,11 @@ GameUiState sample_game_ui_state(std::uintptr_t base) noexcept;
 // manager (Engine/Game/Build/<build>/replay_activity.h), the same check plugin effects stop on
 // (Extension/Rendering/plugin_effects.cpp). Any thread; reads a few pointers, no lock.
 bool replay_editor_open(std::uintptr_t base) noexcept;
+
+// Where the replay editor's playhead is, in seconds from the start of the clip, while the editor is open and the game says it
+// is playing or paused on one (Engine/Game/Build/<build>/replay_activity.h: a global the game reads the playhead from). Not its
+// type yet: it is taken as a double, else a float, else whole milliseconds, whichever is a time under two hours, and the raw
+// bytes are logged once a second while the editor is open until that is settled. Nothing when the editor is not open or the
+// read fails. Any thread; a few reads, no lock.
+std::optional<double> replay_playhead(std::uintptr_t base) noexcept;
 } // namespace dingosdk::multiplayer

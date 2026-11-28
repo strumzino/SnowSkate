@@ -6,7 +6,12 @@
 #include "Engine/Game/Build/20260929/replay_activity.h"
 #include "Engine/Core/Platform/memory.h"
 #include "Extension/UI/NativeMenu/native_menu_data.h"
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstring>
+#include <format>
 #include <mutex>
 
 namespace dingosdk::multiplayer {
@@ -82,5 +87,35 @@ bool replay_editor_open(std::uintptr_t base) noexcept {
     const auto manager = client ? pointer(client + r::manager) : 0;
     const auto lease = manager ? pointer(manager + r::lease) : 0;
     return lease && pointer(lease) == base + r::lease_vtable && pointer(lease + r::lease_manager) == manager;
+}
+
+std::optional<double> replay_playhead(std::uintptr_t base) noexcept {
+    namespace r = addr::replay_activity;
+    if (!base || !replay_editor_open(base)) return std::nullopt;
+    std::uint8_t raw[8]{};
+    std::uint32_t playing = 0;
+    if (!memory::peek_bytes(base + r::playhead, raw, sizeof raw)) return std::nullopt;
+    (void)memory::peek(base + r::playing, playing);
+    double as_double = 0;
+    float as_float = 0;
+    std::uint32_t as_u32 = 0;
+    std::memcpy(&as_double, raw, sizeof as_double);
+    std::memcpy(&as_float, raw, sizeof as_float);
+    std::memcpy(&as_u32, raw, sizeof as_u32);
+    const auto time = [](double v) { return std::isfinite(v) && v > 1e-4 && v < 7200.0; };
+    std::optional<double> found;
+    if (std::ranges::all_of(raw, [](std::uint8_t b) { return b == 0; })) found = 0.0;
+    else if (time(as_double)) found = as_double;
+    else if (time(static_cast<double>(as_float))) found = static_cast<double>(as_float);
+    else if (as_u32 > 0 && as_u32 < 7'200'000u) found = as_u32 / 1000.0;
+    // Until the type is settled: the raw bytes, once a second while the editor is open.
+    static std::atomic<std::int64_t> last_log{0};
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+    if (auto before = last_log.load(); now - before >= 1000 && last_log.compare_exchange_strong(before, now))
+        logging::write(logging::Level::info, logging::Channel::ui,
+                       std::format("Replay playhead: raw {:02x}{:02x}{:02x}{:02x} {:02x}{:02x}{:02x}{:02x}; as double {}, float {}, u32 {}; playing flag {}; taken as {}.",
+                                   raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], as_double, as_float, as_u32, playing,
+                                   found ? std::format("{:.3f} s", *found) : std::string("nothing")));
+    return found;
 }
 } // namespace dingosdk::multiplayer
