@@ -12,6 +12,8 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <format>
+#include <string>
 #include <mutex>
 #include <numbers>
 
@@ -174,6 +176,23 @@ void observe_view(std::uintptr_t view) {
         distance += delta * delta;
     }
     if (!(distance <= camera_reach * camera_reach)) return;
+#if defined(DINGOSDK_DEV_TOOLS)
+    // (Research, 2026-12-01: the whole view every 3 s as floats, to find its near plane's distance for the world shader's
+    // depth, which ReSkate measures to within a few percent only.)
+    static std::atomic<std::uint64_t> logged_at{};
+    if (const auto now = GetTickCount64(); now - logged_at.load() > 3000) {
+        logged_at.store(now);
+        for (std::size_t line = 0; line < build::view_size / 64; ++line) {
+            std::string text;
+            for (std::size_t k = 0; k < 16; ++k) {
+                float v{};
+                std::memcpy(&v, data.data() + line * 64 + k * 4, 4);
+                text += std::format(" {:.6g}", v);
+            }
+            logging::printf(logging::Level::info, logging::Channel::graphics, "X-ray view +0x%03zx:%s", line * 64, text.c_str());
+        }
+    }
+#endif
     std::lock_guard guard(s.lock);
     s.camera = camera;
     s.vertical_fov = fov;
