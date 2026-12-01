@@ -61,6 +61,7 @@ jobs:
           -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DDINGOSDK_OBJECT_DEBUG_INFO=ON
+          -DDINGOSDK_DEV_TOOLS=ON
 
       # Only what ships to players: ReSkate.dll and the launcher. The server is built only when a
       # change touches it (add dingosdk_server here then).
