@@ -77,7 +77,9 @@ jobs:
           $out = "artifacts/ReSkate"
           New-Item -ItemType Directory -Force $out | Out-Null
           Get-ChildItem build/ci -File |
-            Where-Object { $_.Name -in 'ReSkate.dll', 'ReSkateLauncher.exe' } |
+            # (ReSkate.dll alone: this launcher is a development build, and put in place of a release one it took the
+            # release's updates away; the release launcher, with its updates off, keeps a test ReSkate.dll.)
+            Where-Object { $_.Name -eq 'ReSkate.dll' } |
             Copy-Item -Destination $out
           Get-ChildItem $out
 
