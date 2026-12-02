@@ -430,6 +430,11 @@ struct FakeGame final : Game {
         surface_fields = fields;
         return {};
     }
+    std::vector<bool> switch_set;
+    std::string skater_set_switch(std::string_view, bool switch_stance) override {
+        switch_set.push_back(switch_stance);
+        return {};
+    }
     // Each trainer preset held (its name, and its values) or let go (nullopt).
     std::vector<std::optional<std::pair<std::string, std::map<std::string, double, std::less<>>>>> trainer_presets;
     std::string trainer_preset(std::string_view, std::string_view name, std::optional<std::map<std::string, double, std::less<>>> values) override {
@@ -1604,6 +1609,26 @@ void the_skater_surface_sound_is_set_for_some_fields() {
     )")});
     running(denied, "surface-denied", denied_environment);
     check(!denied_environment.fake.surface_set, "a plugin without skater.control set no surface sound");
+}
+
+void the_skater_stance_is_set_for_the_carried_board() {
+    TestEnvironment environment;
+    Host host(environment, Side::client);
+    host.apply({script("carry-hand", R"(
+        assert(reskate.skater.set_switch(true))
+        assert(reskate.skater.set_switch(false))
+        assert(not pcall(reskate.skater.set_switch), "a stance is true or false")
+        assert(not pcall(reskate.skater.set_switch, "switch"), "a stance is true or false")
+    )", R"("skater.control")")});
+    running(host, "carry-hand", environment);
+    check(environment.fake.switch_set == std::vector<bool>{true, false}, "set_switch passes the stance on");
+    TestEnvironment denied_environment;
+    Host denied(denied_environment, Side::client);
+    denied.apply({script("carry-hand-denied", R"(
+        assert(not pcall(reskate.skater.set_switch, true), "needs skater.control")
+    )")});
+    running(denied, "carry-hand-denied", denied_environment);
+    check(denied_environment.fake.switch_set.empty(), "a plugin without skater.control set no stance");
 }
 
 void a_variant_can_wait_for_the_next_launch() {
@@ -7516,6 +7541,7 @@ int main() {
         run(a_variant_can_wait_for_the_next_launch);
         run(a_plugin_holds_a_trainer_preset);
         run(the_skater_surface_sound_is_set_for_some_fields);
+        run(the_skater_stance_is_set_for_the_carried_board);
         run(the_time_of_day_is_read_and_the_cover_melts);
         run(ui_value_reservations_enforce_limits_and_collisions);
         run(plugins_publish_only_their_own_ui_values);

@@ -53,6 +53,10 @@ struct Facing {
 };
 // Client thread: the facing, when it was sampled in the last quarter of a second.
 std::optional<Facing> facing() noexcept;
+// Client thread: the game's stance flag (and its two copies) set on the next physics step, only while
+// the skater is off the board, where the game carries the board in the hand that stance carries it
+// in, as after stepping off riding switch. Empty when asked, else why not.
+std::string set_switch(bool switch_stance);
 // The skater is grinding now (as the physics steps last said). Watching starts with the first call.
 bool grinding() noexcept;
 // Client thread, every tick, with the local client: the launch hook made ready while used, the

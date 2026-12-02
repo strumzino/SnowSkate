@@ -75,4 +75,11 @@ inline constexpr std::uintptr_t foot_speed_cap = 0x65e8238;
 // goofy skater; a regular skater's scan would tell them apart. Plugins get it as "switch".
 inline constexpr std::uintptr_t stance_flags_offset = 0x13c4; // context
 inline constexpr std::uint8_t stance_switch_mask = 0x20;
+// The two copies that follow the stance flag in the same scan; written with it so all three agree.
+inline constexpr std::uintptr_t stance_copy_a_offset = 0x13cf; // context
+inline constexpr std::uint8_t stance_copy_a_mask = 0x04;
+inline constexpr std::uintptr_t stance_copy_b_offset = 0x1807; // context
+inline constexpr std::uint8_t stance_copy_b_mask = 0x80;
+// Off the board, on foot: physics states 500 to 599 (the plugins' "off_board").
+inline constexpr std::uint32_t off_board_first_state = 500, off_board_last_state = 599;
 }

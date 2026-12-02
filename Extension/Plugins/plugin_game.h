@@ -812,6 +812,9 @@ public:
     virtual std::string skater_surface_sound(std::string_view /*plugin*/, std::optional<std::uint32_t>, std::uint32_t /*fields*/ = ~0U) {
         return unavailable;
     }
+    // The local skater's stance flag set while it is off the board (launches.h set_switch): the hand
+    // the board is carried in, as after stepping off riding switch. Dropped on the board.
+    virtual std::string skater_set_switch(std::string_view /*plugin*/, bool /*switch_stance*/) { return unavailable; }
     // ---- the session's authority (plugins' server copies) --------------------------------------------
     // Drops a player from the session; a chat line to everyone; one to one player (a dedicated
     // server's only: a lobby has no private chat); moves a player's skater (their game does the move).

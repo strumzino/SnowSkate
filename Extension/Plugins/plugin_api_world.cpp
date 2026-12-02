@@ -82,6 +82,15 @@ struct WorldApi {
         }
         return result(L, game_of(plugin).skater_surface_sound(plugin.id(), word, fields));
     }
+    // set_switch(on): the skater's stance flag set to switch (true) or not (false) on the next physics
+    // step, only while it is off the board: the game carries the board in the other hand, as after
+    // stepping off riding switch. Asked on the board, nothing changes.
+    static int set_switch(lua_State* L) {
+        auto& plugin = plugin_of(L);
+        need(L, plugin, "skater.control", "reskate.skater.set_switch");
+        luaL_checktype(L, 1, LUA_TBOOLEAN);
+        return result(L, game_of(plugin).skater_set_switch(plugin.id(), lua_toboolean(L, 1) != 0));
+    }
     static int control(lua_State* L, const char* action) {
         auto& plugin = plugin_of(L);
         need(L, plugin, "skater.control", "reskate.skater control");
@@ -3629,7 +3638,7 @@ void WorldApi::install(Plugin& plugin, lua_State* L) {
     lua_pushstring(L, "locked");
     lua_setfield(L, -2, "__metatable");
     lua_setfield(L, LUA_REGISTRYINDEX, "reskate.permissions");
-    add_functions(L, "skater", {{"state", state}, {"surface_sound", surface_sound}, {"noclip", noclip}, {"boost", boost}, {"freeze", freeze}, {"wipeout", wipeout}, {"xray", xray},
+    add_functions(L, "skater", {{"state", state}, {"surface_sound", surface_sound}, {"set_switch", set_switch}, {"noclip", noclip}, {"boost", boost}, {"freeze", freeze}, {"wipeout", wipeout}, {"xray", xray},
                                 {"shape_launch", shape_launch}, {"hide", hide_skater}, {"reach", reach}, {"carry", carry}, {"hand", hand}, {"joint", skater_joint}, {"pose", skater_pose}});
     add_functions(L, "board", {{"motion", board_motion}, {"bones", board_bones}, {"set", board_set}, {"hide", board_hide}, {"clear", board_clear}, {"scale", board_scale},
                                {"park", board_park}, {"fit", board_fit}, {"toss", board_toss}, {"parameters", board_parameters},

@@ -37,6 +37,8 @@ struct Control {
     std::atomic<std::int64_t> step_qpc{};
     std::atomic<float> travel_x{}, travel_z{}, travel_speed{};
     std::atomic<bool> switch_stance{};
+    // Client thread -> physics thread: a stance to set (0 none, 1 regular, 2 switch).
+    std::atomic<std::uint8_t> stance_wanted{};
     // Client tick -> reskate.skater.get: the skater root's right axis.
     std::atomic<float> right_x{}, right_y{}, right_z{};
     std::atomic<std::int64_t> axes_qpc{};
@@ -87,6 +89,21 @@ void on_step(const NoBailSkater& skater, float, bool) noexcept {
     std::uint32_t state{};
     if (!memory::peek(skater.context + sstate::physics_state_offset, state)) return;
     const auto now = qpc_now();
+    // A stance asked for: written only off the board, where the game takes the hand the board is
+    // carried in from it. On the board it would change how the skater rides, so it is dropped there.
+    if (const auto wanted = c.stance_wanted.exchange(0, std::memory_order_acq_rel);
+        wanted && state >= gl::off_board_first_state && state <= gl::off_board_last_state) {
+        const bool on = wanted == 2;
+        const auto write = [&](std::uintptr_t offset, std::uint8_t mask) {
+            std::uint8_t byte{};
+            if (!memory::peek(skater.context + offset, byte)) return;
+            const auto set = static_cast<std::uint8_t>(on ? byte | mask : byte & ~mask);
+            if (set != byte) *reinterpret_cast<std::uint8_t*>(skater.context + offset) = set;
+        };
+        write(gl::stance_flags_offset, gl::stance_switch_mask);
+        write(gl::stance_copy_a_offset, gl::stance_copy_a_mask);
+        write(gl::stance_copy_b_offset, gl::stance_copy_b_mask);
+    }
     std::uint8_t flags{};
     if (memory::peek(skater.context + gl::stance_flags_offset, flags))
         c.switch_stance.store((flags & gl::stance_switch_mask) != 0, std::memory_order_relaxed);
@@ -246,6 +263,16 @@ std::optional<Facing> facing() noexcept {
         return std::nullopt;
     return Facing{{c.right_x.load(std::memory_order_relaxed), c.right_y.load(std::memory_order_relaxed), c.right_z.load(std::memory_order_relaxed)},
                   c.switch_stance.load(std::memory_order_relaxed)};
+}
+std::string set_switch(bool switch_stance) {
+    auto& c = control();
+    if (!c.started.load(std::memory_order_acquire)) return "the skater's stance cannot be set: No Bail's physics steps did not start";
+    if (!c.listening.load(std::memory_order_acquire)) {
+        std::lock_guard lock(c.mutex);
+        listen(c);
+    }
+    c.stance_wanted.store(switch_stance ? 2 : 1, std::memory_order_release);
+    return {};
 }
 bool grinding() noexcept {
     auto& c = control();

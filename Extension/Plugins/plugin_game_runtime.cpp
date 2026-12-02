@@ -1995,6 +1995,7 @@ public:
         else surfacer_.clear();
         return {};
     }
+    std::string skater_set_switch(std::string_view, bool switch_stance) override { return launches::set_switch(switch_stance); }
     std::string freeze(std::string_view plugin, bool on) override {
         const bool before = !freezers_.empty();
         if (on) {
