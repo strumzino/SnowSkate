@@ -1453,7 +1453,15 @@ std::string apply_preset(std::string_view name) {
             for (const auto &[key, value] : values) {
                 if (set_setup_key(key, value)) ++count;
                 else if (auto *e = find_entry(key); e && !is_locked(*e)) { set_entry(*e, value); ++count; }
+                else if (e) ++locked;
             }
+            // One of the player's own that sets nothing (every value of it frozen, or not in this game) is not applied:
+            // it is not put on, and the preset they had stays on (run's "apply"). It said "0 values set" and was put on
+            // beside the one it took the place of (the review, 2026-12-03).
+            if (count == 0)
+                return std::format("error: none of {}'s values could be set ({}).", user_name,
+                                   locked ? std::format("{} frozen: untick their boxes in Tune to let presets change them", locked)
+                                          : std::string("none of them is in this game"));
             applied = user_name;
             break;
         }
@@ -1476,7 +1484,12 @@ std::string apply_preset(std::string_view name) {
             break;
         }
     if (applied.empty()) return "error: no preset is called \"" + std::string(name) + "\".";
-    if (std::ranges::find(s.active, applied) == s.active.end()) s.active.push_back(applied);
+    // The ones on are kept in the order they were last applied, and set again in that order when one goes off
+    // (remove_preset): so the one applied last is set last and its values hold where they share any. Kept where it was
+    // first put on, one applied again could show ON while one put on after it held a value they share (the review,
+    // 2026-12-03).
+    std::erase(s.active, applied);
+    s.active.push_back(applied);
     changed();
     return std::format("{}: {} values set{}.", applied, count,
                        locked ? std::format("; {} locked values left alone (untick their boxes in Tune to let presets change them)", locked) : "");
