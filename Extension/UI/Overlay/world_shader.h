@@ -55,9 +55,10 @@
 //       camera the depth was drawn with (the renderer's own, as
 //       for the body); a vertex on a skater (the stencil's bit 5) is not raised, and triangles across a jump in depth (an
 //       object's edge against what is behind it) are left out. A top edge whose top is not seen (a ledge or a wall seen
-//       from level with its top or from under it: smooth under and along the edge, something much further away or the
-//       sky just over it) is raised too, its top taken to be there, and marked: w is then -(1 + the pixel it rose from),
-//       which is the face under the edge, so a shader draws the layer on its top there. Nothing past 40 m along the view.
+//       from level with its top or from under it: a smooth face, not leaves, with something much further away or the
+//       sky just over it) is raised too, its top taken to be there: the face within a band under the edge rises by the
+//       whole lift, and where that shows in front of what is behind the edge, w is -(1 + the pixel it rose from), which
+//       is on the face, so a shader draws the layer on its top there. Nothing past 40 m along the view.
 //       Only where it is in front of the world, or within a
 //       centimetre or so of it. So a shader can draw a layer with real thickness: past a kerb's edge against the sky, over
 //       the foot of what stands behind it, its sides at an edge seen from the side;

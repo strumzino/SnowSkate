@@ -894,16 +894,33 @@ GroundPixel vs_ground(uint id : SV_VertexID, uint row : SV_InstanceID) {
     // A top edge whose top is not seen: a ledge or a wall seen from level with its top or from under it shows only its face,
     // its top edge against something much further away (or the sky) just over it. Its top is taken to be there and raised:
     // so a layer on it shows over the edge as a band, from below and from level, where the top itself has no pixels at all
-    // (2026-12-05). Only on what is smooth under and along the edge (a face, a kerb, a rail; not leaves), and not facing
-    // down; marked (edge) for the shader, since the surface it rose from is the face, not the top.
+    // (2026-12-05). Every vertex on the face within a band under the edge is raised by the whole lift, so the band's top is
+    // even: the vertices on the edge's own pixel alone, a few along it at a time, made teeth and dashes of it (the clips,
+    // 2026-12-05). Found looking up the screen two pixels at a time, staying on one smooth surface, for something much
+    // further away just over it; not on leaves (rough two and six pixels about), not facing down. Marked (edge) for the
+    // shader, which draws the layer where it shows in front of what is behind the edge (ps_ground), not on the face.
     if (!skater && raised < 0.5 && normal.y > -0.3) {
-        const float d_over = ground_depth_at(p - int2(0, 2));
-        if (!(d_over > 0) || d_over < d * 0.85) {
-            const float d_under = ground_depth_at(p + int2(0, 2)), d_under2 = ground_depth_at(p + int2(0, 4));
-            const float d_left = ground_depth_at(p - int2(2, 0)), d_right = ground_depth_at(p + int2(2, 0));
-            const bool smooth = d_under > 0 && d_under2 > 0 && abs(d - 2 * d_under + d_under2) < d * 0.01;
-            const bool along_it = d_left > 0 && d_right > 0 && abs(d_left - 2 * d + d_right) < d * 0.01;
-            if (smooth && along_it) {
+        const float along_view = dot(here - ground_eye_near.xyz, -ground_back_height.xyz);
+        const float lift_pixels = ground_lift.x * ground_right_focal.w / max(along_view, 0.05);
+        const int band = (int)clamp(lift_pixels * 1.5 + 4, 4, 24);
+        // Smooth here, close and a little wider, both ways: a face, a kerb, a rail's side; leaves are not.
+        const float d_l2 = ground_depth_at(p - int2(2, 0)), d_r2 = ground_depth_at(p + int2(2, 0));
+        const float d_l6 = ground_depth_at(p - int2(6, 0)), d_r6 = ground_depth_at(p + int2(6, 0));
+        const float d_d2 = ground_depth_at(p + int2(0, 2)), d_d6 = ground_depth_at(p + int2(0, 6));
+        const bool smooth = d_l2 > 0 && d_r2 > 0 && d_l6 > 0 && d_r6 > 0 && d_d2 > 0 && d_d6 > 0 &&
+                            abs(d_l2 - 2 * d + d_r2) < d * 0.006 && abs(d_l6 - 2 * d + d_r6) < d * 0.02 &&
+                            abs(d - 2 * d_d2 + ground_depth_at(p + int2(0, 4))) < d * 0.006 &&
+                            abs(d - 2 * ground_depth_at(p + int2(0, 3)) + d_d6) < d * 0.02;
+        if (smooth) {
+            float last = d;
+            bool edge = false;
+            [loop] for (int j = 2; j <= band; j += 2) {
+                const float dj = ground_depth_at(p - int2(0, j));
+                if (!(dj > 0) || dj < last * 0.85) { edge = true; break; } // (much further away just over it, or the sky)
+                if (dj > last * 1.15) break;                                // (something nearer over it: not its top)
+                last = dj;
+            }
+            if (edge) {
                 raised = 1;
                 o.edge = 1;
             }
@@ -935,7 +952,10 @@ float4 ps_ground(GroundPixel input) : SV_Target {
     const float step_metres = near / d_from / ground_right_focal.w * ground_lift.z; // a step's width face-on, there
     if (length(input.world - base) > ground_lift.x * 1.5 + step_metres * 3) discard;
     const float pixel = 1 + floor(input.source.y) * ground_up_width.w + floor(input.source.x);
-    return float4(input.world, input.edge > 0.01 ? -pixel : pixel);
+    // A top's layer raised at an edge only where it shows in front of what is behind the edge (the sky, or something much
+    // further away), not over the face the band rose from, which it lies on, a little up.
+    const bool over_behind = !(there > 0) || distance < near / there * 0.95 - 0.05;
+    return float4(input.world, input.edge > 0.01 && over_behind ? -pixel : pixel);
 }
 )hlsl";
 
