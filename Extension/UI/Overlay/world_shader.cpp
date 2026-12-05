@@ -863,7 +863,30 @@ GroundPixel vs_ground(uint id : SV_VertexID) {
     normal = squared > 1e-20 ? normal * rsqrt(squared) : float3(0, 1, 0);
     if (dot(normal, ground_eye_near.xyz - here) < 0) normal = -normal;
     const bool skater = (ground_stencil.Load(int3(p, 0)) & 0x20u) != 0;
-    const float raised = skater ? 0 : smoothstep(ground_lift.y - 0.1, ground_lift.y + 0.05, normal.y);
+    float raised = skater ? 0 : smoothstep(ground_lift.y - 0.1, ground_lift.y + 0.05, normal.y);
+    // Rounded at an edge, as a layer lies: within about one and a half lifts of where its surface drops away (a box's or a
+    // kerb's edge, a step down), the lift eases off on a quarter circle, so the edge is a shoulder, not a step. Raised the
+    // whole lift right to the edge, it stood off it as a sharp slab (2026-12-05). Looked for a lift and a half out on the
+    // screen in four ways, three points each: the first under this surface's plane by half a lift is where it drops.
+    if (raised > 0) {
+        const float along_view = dot(here - ground_eye_near.xyz, -ground_back_height.xyz);
+        const float reach = (ground_lift.x * 1.5 + 0.02) * ground_right_focal.w / max(along_view, 0.05); // pixels
+        if (reach >= 1.5) {
+            const float drop = max(ground_lift.x * 0.5, 0.01);
+            const int2 ways[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
+            float nearest = 1;
+            [unroll] for (int w = 0; w < 4; ++w) {
+                [unroll] for (int k = 1; k <= 3; ++k) {
+                    const float t = k / 3.0;
+                    const int2 q = p + int2(round(float2(ways[w]) * reach * t));
+                    const float dq = ground_depth_at(q);
+                    const bool dropped = !(dq > 0) || dot(ground_point(float2(q), dq) - here, normal) < -drop;
+                    if (dropped) nearest = min(nearest, t - 1.0 / 6.0);
+                }
+            }
+            raised *= sin(saturate(nearest) * 1.5707963);
+        }
+    }
     o.world = here + float3(0, ground_lift.x * raised, 0);
     const float3 v = o.world - ground_eye_near.xyz;
     const float along = max(dot(v, -ground_back_height.xyz), 1e-4);
