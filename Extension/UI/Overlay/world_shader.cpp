@@ -819,6 +819,7 @@ struct GroundPixel {
     float3 world : TEXCOORD0;
     noperspective float2 source : TEXCOORD1; // the depth's pixel it rose from (its middle)
     noperspective float keep : TEXCOORD2;    // 1 at a vertex kept: below 1 anywhere on a triangle with one left out
+    noperspective float edge : TEXCOORD3;    // 1 at a vertex raised at a top edge whose top is not seen (vs_ground)
 };
 float ground_depth_at(int2 p) {
     p = clamp(p, int2(0, 0), int2(ground_up_width.w, ground_back_height.w) - 1);
@@ -830,23 +831,26 @@ float3 ground_point(float2 p, float d) {
     const float3 ray = ground_right_focal.xyz * a + ground_up_width.xyz * b - ground_back_height.xyz;
     return ground_eye_near.xyz + ray * (ground_eye_near.w / max(d, 1e-7));
 }
-GroundPixel vs_ground(uint id : SV_VertexID) {
-    const uint across = (uint)ground_lift.w;
-    const uint quad = id / 6u, corner = id % 6u;
-    const uint2 corners[6] = {uint2(0, 0), uint2(1, 0), uint2(0, 1), uint2(0, 1), uint2(1, 0), uint2(1, 1)};
-    const uint2 cell = uint2(quad % (across - 1u), quad / (across - 1u)) + corners[corner];
+// Drawn as one triangle strip a row of the grid (the instance): each vertex worked out twice, not once for each of the six
+// triangles that meet at it.
+GroundPixel vs_ground(uint id : SV_VertexID, uint row : SV_InstanceID) {
+    const uint2 cell = uint2(id >> 1, row + (id & 1u));
     const int step = (int)ground_lift.z;
     const int2 size = int2(ground_up_width.w, ground_back_height.w);
     const int2 p = min(int2(cell) * step, size - 1);
     GroundPixel o;
     o.source = float2(p) + 0.5;
     o.keep = 0;
+    o.edge = 0;
     o.world = float3(0, 0, 0);
     // A vertex left out stays at its own pixel, so a triangle with it in stays small (and is discarded whole).
     o.position = float4(o.source.x / ground_up_width.w * 2 - 1, 1 - o.source.y / ground_back_height.w * 2, 0, 1);
     const float d = ground_depth_at(p);
     if (!(d > 0 && d < 1)) return o;
     const float3 here = ground_point(float2(p), d);
+    // Not past 40 m along the view: a lift of centimetres is less than a pixel there, and every triangle
+    // out there cost as much as a near one.
+    if (dot(here - ground_eye_near.xyz, -ground_back_height.xyz) > 40.0) return o;
     // Its surface's direction from its neighbours a pixel away (a step away, a thin top seen from low down took the face
     // under it or what is behind it, and was not raised), on each axis the one nearer in depth (an edge against something
     // further away does not bend it), facing the camera.
@@ -867,7 +871,7 @@ GroundPixel vs_ground(uint id : SV_VertexID) {
     // Rounded at an edge, as a layer lies: within about one and a half lifts of where its surface drops away (a box's or a
     // kerb's edge, a step down), the lift eases off on a quarter circle, so the edge is a shoulder, not a step. Raised the
     // whole lift right to the edge, it stood off it as a sharp slab (2026-12-05). Looked for a lift and a half out on the
-    // screen in four ways, three points each: the first under this surface's plane by half a lift is where it drops.
+    // screen in four ways, two points each: the first under this surface's plane by half a lift is where it drops.
     if (raised > 0) {
         const float along_view = dot(here - ground_eye_near.xyz, -ground_back_height.xyz);
         const float reach = (ground_lift.x * 1.5 + 0.02) * ground_right_focal.w / max(along_view, 0.05); // pixels
@@ -876,15 +880,33 @@ GroundPixel vs_ground(uint id : SV_VertexID) {
             const int2 ways[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
             float nearest = 1;
             [unroll] for (int w = 0; w < 4; ++w) {
-                [unroll] for (int k = 1; k <= 3; ++k) {
-                    const float t = k / 3.0;
+                [unroll] for (int k = 1; k <= 2; ++k) {
+                    const float t = k / 2.0;
                     const int2 q = p + int2(round(float2(ways[w]) * reach * t));
                     const float dq = ground_depth_at(q);
                     const bool dropped = !(dq > 0) || dot(ground_point(float2(q), dq) - here, normal) < -drop;
-                    if (dropped) nearest = min(nearest, t - 1.0 / 6.0);
+                    if (dropped) nearest = min(nearest, t - 0.25);
                 }
             }
             raised *= sin(saturate(nearest) * 1.5707963);
+        }
+    }
+    // A top edge whose top is not seen: a ledge or a wall seen from level with its top or from under it shows only its face,
+    // its top edge against something much further away (or the sky) just over it. Its top is taken to be there and raised:
+    // so a layer on it shows over the edge as a band, from below and from level, where the top itself has no pixels at all
+    // (2026-12-05). Only on what is smooth under and along the edge (a face, a kerb, a rail; not leaves), and not facing
+    // down; marked (edge) for the shader, since the surface it rose from is the face, not the top.
+    if (!skater && raised < 0.5 && normal.y > -0.3) {
+        const float d_over = ground_depth_at(p - int2(0, 2));
+        if (!(d_over > 0) || d_over < d * 0.85) {
+            const float d_under = ground_depth_at(p + int2(0, 2)), d_under2 = ground_depth_at(p + int2(0, 4));
+            const float d_left = ground_depth_at(p - int2(2, 0)), d_right = ground_depth_at(p + int2(2, 0));
+            const bool smooth = d_under > 0 && d_under2 > 0 && abs(d - 2 * d_under + d_under2) < d * 0.01;
+            const bool along_it = d_left > 0 && d_right > 0 && abs(d_left - 2 * d + d_right) < d * 0.01;
+            if (smooth && along_it) {
+                raised = 1;
+                o.edge = 1;
+            }
         }
     }
     o.world = here + float3(0, ground_lift.x * raised, 0);
@@ -912,7 +934,8 @@ float4 ps_ground(GroundPixel input) : SV_Target {
     const float3 base = ground_point(float2(from), d_from);
     const float step_metres = near / d_from / ground_right_focal.w * ground_lift.z; // a step's width face-on, there
     if (length(input.world - base) > ground_lift.x * 1.5 + step_metres * 3) discard;
-    return float4(input.world, 1 + floor(input.source.y) * ground_up_width.w + floor(input.source.x));
+    const float pixel = 1 + floor(input.source.y) * ground_up_width.w + floor(input.source.x);
+    return float4(input.world, input.edge > 0.01 ? -pixel : pixel);
 }
 )hlsl";
 
@@ -1678,8 +1701,8 @@ void draw_ground(Shared& s, ID3D12GraphicsCommandList* list, std::size_t at, UIN
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
         list->OMSetRenderTargets(1, &target, FALSE, &depth);
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list->DrawInstanced(6 * (across - 1) * (down - 1), 1, 0, 0);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        list->DrawInstanced(2 * across, down - 1, 0, 0); // a strip a row (vs_ground)
     }
     transition(list, s.ground_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     s.ground_cleared = !drawing;

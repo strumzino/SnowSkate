@@ -54,7 +54,11 @@
 //       ground_step pixels (each facing as its surface does a pixel either side), placed from the depth copy with the
 //       camera the depth was drawn with (the renderer's own, as
 //       for the body); a vertex on a skater (the stencil's bit 5) is not raised, and triangles across a jump in depth (an
-//       object's edge against what is behind it) are left out. Only where it is in front of the world, or within a
+//       object's edge against what is behind it) are left out. A top edge whose top is not seen (a ledge or a wall seen
+//       from level with its top or from under it: smooth under and along the edge, something much further away or the
+//       sky just over it) is raised too, its top taken to be there, and marked: w is then -(1 + the pixel it rose from),
+//       which is the face under the edge, so a shader draws the layer on its top there. Nothing past 40 m along the view.
+//       Only where it is in front of the world, or within a
 //       centimetre or so of it. So a shader can draw a layer with real thickness: past a kerb's edge against the sky, over
 //       the foot of what stands behind it, its sides at an edge seen from the side;
 //   s0  linear filtering, clamped; s1 the nearest pixel, clamped.
@@ -72,9 +76,9 @@ inline constexpr double world_frame_most_ms = 100.0; // a long frame: left out o
 inline constexpr unsigned world_long_frames = 3;     // long frames in one stretch of world_budget_frames that turn it off
 inline constexpr std::size_t most_data_bytes = screen_shader::world_data_most_bytes; // the plugin's data: 4096 float4s
 inline constexpr float body_reach = 0.08f; // metres the skeleton is grown by over its surface for t5 (bone to cloth)
-// Pixels between the ground mesh's vertices (t7). At 4, the top of a box or a kerb seen from a skater's height (a sliver a
-// few pixels tall) had no vertex of its own facing up, and was not raised (2026-12-05).
-inline constexpr int ground_step = 2;
+// Pixels between the ground mesh's vertices (t7). Each faces as its surface does a pixel either side, so the top of a box or
+// a kerb seen from a skater's height (a sliver a few pixels tall) still counts as facing up; at 2 the mesh cost too much.
+inline constexpr int ground_step = 4;
 // `ground`: the world's upward surfaces raised by `lift` metres (0.005 to 0.5), those whose direction's up part is at least
 // `facing` (0 to 1), for t7.
 struct Ground {
