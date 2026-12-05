@@ -4026,6 +4026,20 @@ struct WorldApi {
     // world.shader_cost(): the plugin's world shader's average time a frame on the GPU (ms), or nil until known.
     // world.shader_clock(): the world shader's clock (its reskate_clock.x), seconds from 0 again every 1000, to stamp
     // the plugin's data with (when a mark was made) for its shader to work out how long ago, frame by frame.
+    // world.shader_options(): which of world.shader's options this ReSkate takes, each name true ({values = true, heights =
+    // true, body = true, ground = true}). A plugin whose shader reads what an option gives (t7 for ground) picks the shader
+    // built for it only where the option is taken: elsewhere the driver refuses a shader that reads a binding it is not
+    // given, and nothing is drawn. (A ReSkate without this has none of the options added with it: ground.)
+    static int world_shader_options(lua_State* L) {
+        auto& plugin = plugin_of(L);
+        need(L, plugin, "world.shader", "reskate.world.shader_options");
+        lua_createtable(L, 0, 4);
+        for (const char* option : {"values", "heights", "body", "ground"}) {
+            lua_pushboolean(L, 1);
+            lua_setfield(L, -2, option);
+        }
+        return 1;
+    }
     static int world_shader_clock(lua_State* L) {
         auto& plugin = plugin_of(L);
         need(L, plugin, "world.shader", "reskate.world.shader_clock");
@@ -4242,7 +4256,7 @@ void WorldApi::install(Plugin& plugin, lua_State* L) {
                                   {"bounds", entities_bounds}});
     add_functions(L, "world", {{"set_time", set_time}, {"time", time_now}, {"set_control", set_control}, {"set_park", set_park}, {"controls", controls},
                                {"controls_text", controls_text}, {"set_atmosphere", set_atmosphere}, {"pick", world_pick}, {"probe", world_probe}, {"trace", world_trace}, {"map", world_map},
-                               {"shader", world_shader_set}, {"shader_data", world_shader_data}, {"shader_anchor", world_shader_anchor},
+                               {"shader", world_shader_set}, {"shader_options", world_shader_options}, {"shader_data", world_shader_data}, {"shader_anchor", world_shader_anchor},
                                {"shader_cost", world_shader_cost}, {"shader_clock", world_shader_clock}});
     add_functions(L, "travel", {{"locations", locations}, {"levels", levels}, {"go", go}, {"load", load}});
     add_functions(L, "ai", {{"spawn", ai_spawn}, {"clear", ai_clear}, {"count", ai_count}});

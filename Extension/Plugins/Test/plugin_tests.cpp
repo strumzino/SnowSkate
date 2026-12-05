@@ -7493,6 +7493,9 @@ void plugins_run_a_world_shader() {
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {heights = "yes"}), "heights is true or false")
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {body = true}), "the body needs skater.read")
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {values = {"a"}}), "values are numbers")
+        local options = reskate.world.shader_options()
+        assert(options.values and options.heights and options.body and options.ground, "the options it takes")
+        assert(options.paint == nil, "and none it does not")
         assert(reskate.world.shader("shaders/tint.hlsl", {ground = {lift = 0.05, facing = 0.8}}))
         assert(reskate.world.shader("shaders/tint.dxil", {ground = {lift = 0.1}}))
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = true}), "ground is a table")
@@ -7528,10 +7531,12 @@ void plugins_run_a_world_shader() {
             tostring(pcall(reskate.world.shader_anchor, nil)) .. " " .. tostring(pcall(reskate.world.shader_cost)) .. " " ..
             tostring(pcall(reskate.world.shader_clock)))
         reskate.log("ground " .. tostring(pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.05}})))
+        reskate.log("options " .. tostring(pcall(reskate.world.shader_options)))
     )"}})});
     ticks(host, environment, 1);
     check(environment.logged("[sneaky] world false false false false false"), "world.shader is needed\n" + environment.all());
     check(environment.logged("[sneaky] ground false") && !game.called("world ground sneaky"), "The ground needs world.shader too\n" + environment.all());
+    check(environment.logged("[sneaky] options false"), "So does asking which options it takes\n" + environment.all());
     check(!game.called("world sneaky") && !game.called("world data sneaky") && !game.called("world anchor sneaky"),
           "Nothing of a plugin without it reaches the game");
     check(!game.called("world body world"), "The body is not asked for by a plugin without skater.read");
