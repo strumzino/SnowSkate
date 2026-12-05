@@ -3943,11 +3943,14 @@ struct WorldApi {
         shader.kind = file.kind;
         return result(L, game_of(plugin).screen_shader(plugin.id(), std::move(shader)));
     }
-    // world.shader(file, {values = {...}, heights = bool, body = bool}): the plugin's own pixel shader in the game's lit
-    // picture of the world, before its UI (Extension/UI/Overlay/world_shader.h says what it is given), on until nil. One
-    // plugin's at a time. `heights`: the ground heights round the camera are measured for it (t3). `body`: the local
-    // skater's body coordinates are drawn for it (t5; needs "skater.read"). True, or false and why it is not drawn; a file
-    // that is not a shader at all, or options that are not as said, are an error.
+    // world.shader(file, {values = {...}, heights = bool, body = bool, ground = {lift = m, facing = 0..1}}): the plugin's
+    // own pixel shader in the game's lit picture of the world, before its UI (Extension/UI/Overlay/world_shader.h says what
+    // it is given), on until nil. One plugin's at a time. `heights`: the ground heights round the camera are measured for
+    // it (t3). `body`: the local skater's body coordinates are drawn for it (t5; needs "skater.read"). `ground`: the
+    // world's upward surfaces raised by `lift` metres (0.005 to 0.5), those facing up at least `facing` (0 to 1, 0.7 if
+    // left out), as a mesh over the depth, and what it shows at each pixel given to it (t7): a layer with real thickness
+    // (snow, sand). True, or false and why it is not drawn; a file that is not a shader at all, or options that are not as
+    // said, are an error.
     static int world_shader_set(lua_State* L) {
         auto& plugin = plugin_of(L);
         need(L, plugin, "world.shader", "reskate.world.shader");
@@ -3971,6 +3974,25 @@ struct WorldApi {
             shader.body = lua_toboolean(L, -1) != 0;
             lua_pop(L, 1);
             if (shader.body) need(L, plugin, "skater.read", "reskate.world.shader's body");
+            lua_getfield(L, 2, "ground");
+            if (!lua_isnil(L, -1)) {
+                if (!lua_istable(L, -1)) luaL_error(L, "a world shader's ground is a table: {lift = metres, facing = 0 to 1}");
+                lua_getfield(L, -1, "lift");
+                if (!lua_isnumber(L, -1)) luaL_error(L, "a world shader's ground has a lift: metres, 0.005 to 0.5");
+                const double lift = lua_tonumber(L, -1);
+                lua_pop(L, 1);
+                if (!(lift >= 0.005 && lift <= 0.5)) luaL_error(L, "a world shader's ground lift is 0.005 to 0.5 metres");
+                lua_getfield(L, -1, "facing");
+                double facing = 0.7;
+                if (!lua_isnil(L, -1)) {
+                    if (!lua_isnumber(L, -1)) luaL_error(L, "a world shader's ground facing is a number, 0 to 1");
+                    facing = lua_tonumber(L, -1);
+                }
+                lua_pop(L, 1);
+                if (!(facing >= 0.0 && facing <= 1.0)) luaL_error(L, "a world shader's ground facing is 0 to 1");
+                shader.ground = std::array<float, 2>{static_cast<float>(lift), static_cast<float>(facing)};
+            }
+            lua_pop(L, 1);
         }
         const auto& file = shader_file(L, plugin, path, "world shader");
         shader.bytes = file.bytes;

@@ -811,6 +811,7 @@ struct FakeGame final : Game {
         calls.push_back(std::format("world {} {} {} {} {} {:.2f} {:.2f}", plugin, s->file, static_cast<int>(s->kind), s->bytes ? s->bytes->size() : 0,
                                     s->heights, s->values[0], s->values[47]));
         if (s->body) calls.push_back(std::format("world body {} {}", plugin, s->file));
+        if (s->ground) calls.push_back(std::format("world ground {} {} {:.3f} {:.2f}", plugin, s->file, (*s->ground)[0], (*s->ground)[1]));
         return {};
     }
     std::string world_shader_data(std::string_view plugin, std::shared_ptr<const std::string> bytes) override {
@@ -7492,6 +7493,14 @@ void plugins_run_a_world_shader() {
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {heights = "yes"}), "heights is true or false")
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {body = true}), "the body needs skater.read")
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {values = {"a"}}), "values are numbers")
+        assert(reskate.world.shader("shaders/tint.hlsl", {ground = {lift = 0.05, facing = 0.8}}))
+        assert(reskate.world.shader("shaders/tint.dxil", {ground = {lift = 0.1}}))
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = true}), "ground is a table")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {}}), "ground has a lift")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.001}}), "a lift of at least 5 mm")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 2}}), "a lift of at most 0.5 m")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.05, facing = 1.5}}), "facing is 0 to 1")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.05, facing = "up"}}), "facing is a number")
         assert(not pcall(reskate.world.shader, "shaders/vertex.dxil"), "a pixel shader")
         assert(not pcall(reskate.world.shader_anchor, "here"), "an anchor is a position")
         assert(reskate.world.shader(nil))
@@ -7508,14 +7517,21 @@ void plugins_run_a_world_shader() {
     check(game.called("world data world 32 1.50") && game.called("world data world none"), "Its data as float4s, and none");
     check(game.called("world anchor world 1.0 2.0 3.0") && game.called("world anchor world none"), "Its anchor, and none");
     check(game.called("world world none"), "nil ends it");
+    check(game.called("world ground world shaders/tint.hlsl 0.050 0.80") && game.called("world ground world shaders/tint.dxil 0.100 0.70"),
+          "The ground reaches the game with its lift and facing, 0.7 when left out\n" + environment.all());
+    check(!game.called("world ground world shaders/tint.hlsl 0.001") && !game.called("world ground world shaders/tint.hlsl 2.000") &&
+              !game.called("world ground world shaders/tint.hlsl 0.050 1.50"),
+          "A ground out of bounds never reaches the game");
     check(!game.called("world data world 20") && !game.called("shaders/vertex.dxil"), "Data and files that are not right never reach the game");
     host.apply({package("sneaky", {{manifest_file, manifest(R"("screen.shader")")}, {"shaders/tint.hlsl", files.at("shaders/tint.hlsl")}, {"plugin/main.lua", R"(
         reskate.log("world " .. tostring(pcall(reskate.world.shader, "shaders/tint.hlsl")) .. " " .. tostring(pcall(reskate.world.shader_data, nil)) .. " " ..
             tostring(pcall(reskate.world.shader_anchor, nil)) .. " " .. tostring(pcall(reskate.world.shader_cost)) .. " " ..
             tostring(pcall(reskate.world.shader_clock)))
+        reskate.log("ground " .. tostring(pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.05}})))
     )"}})});
     ticks(host, environment, 1);
     check(environment.logged("[sneaky] world false false false false false"), "world.shader is needed\n" + environment.all());
+    check(environment.logged("[sneaky] ground false") && !game.called("world ground sneaky"), "The ground needs world.shader too\n" + environment.all());
     check(!game.called("world sneaky") && !game.called("world data sneaky") && !game.called("world anchor sneaky"),
           "Nothing of a plugin without it reaches the game");
     check(!game.called("world body world"), "The body is not asked for by a plugin without skater.read");

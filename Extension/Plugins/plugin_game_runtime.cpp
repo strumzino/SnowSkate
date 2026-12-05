@@ -1665,7 +1665,9 @@ public:
             world_shader::clear(plugin);
             return {};
         }
-        return world_shader::set(plugin, shader->file, shader->bytes, shader->kind, shader->values, shader->heights, shader->body);
+        std::optional<world_shader::Ground> ground;
+        if (shader->ground) ground = world_shader::Ground{(*shader->ground)[0], (*shader->ground)[1]};
+        return world_shader::set(plugin, shader->file, shader->bytes, shader->kind, shader->values, shader->heights, shader->body, ground);
     }
     std::string world_shader_data(std::string_view plugin, std::shared_ptr<const std::string> bytes) override {
         return world_shader::set_data(plugin, std::move(bytes));

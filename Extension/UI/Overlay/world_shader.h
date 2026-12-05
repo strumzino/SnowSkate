@@ -48,6 +48,14 @@
 //       Extension/Skater/xray.h) posed by the skinning and seen by the camera the game drew that very picture with, grown
 //       by body_reach over its surface to take in the clothes, and drawn front-most first: so a mark kept by it stays on
 //       the body as the skater and the camera move, which a place found from the depth and the camera cannot;
+//   t7  with `ground`: the world's upward surfaces raised by its lift, as a mesh over the depth, seen from the picture's
+//       camera with a depth of its own: at each pixel, where in the world the raised surface it shows is (xyz), and w 1 +
+//       the pixel of the depth it rose from (y * width + x), 0 where it shows none. The mesh has a vertex every
+//       ground_step pixels, placed from the depth copy with the camera the depth was drawn with (the renderer's own, as
+//       for the body); a vertex on a skater (the stencil's bit 5) is not raised, and triangles across a jump in depth (an
+//       object's edge against what is behind it) are left out. Only where it is in front of the world, or within a
+//       centimetre or so of it. So a shader can draw a layer with real thickness: past a kerb's edge against the sky, over
+//       the foot of what stands behind it, its sides at an edge seen from the side;
 //   s0  linear filtering, clamped; s1 the nearest pixel, clamped.
 // Its input: SV_Position (pixels) and TEXCOORD0 (0..1 across, y down); its output one float4 at SV_Target0, which
 // replaces the pixel of the world's picture (alpha is not blended).
@@ -63,6 +71,13 @@ inline constexpr double world_frame_most_ms = 100.0; // a long frame: left out o
 inline constexpr unsigned world_long_frames = 3;     // long frames in one stretch of world_budget_frames that turn it off
 inline constexpr std::size_t most_data_bytes = screen_shader::world_data_most_bytes; // the plugin's data: 4096 float4s
 inline constexpr float body_reach = 0.08f; // metres the skeleton is grown by over its surface for t5 (bone to cloth)
+inline constexpr int ground_step = 4;      // pixels between the ground mesh's vertices (t7)
+// `ground`: the world's upward surfaces raised by `lift` metres (0.005 to 0.5), those whose direction's up part is at least
+// `facing` (0 to 1), for t7.
+struct Ground {
+    float lift{};
+    float facing{};
+};
 
 // In front of a plugin's HLSL source. A compiled shader declares the same itself (the bindings are what count).
 inline constexpr const char* prelude = R"hlsl(
@@ -94,6 +109,7 @@ StructuredBuffer<float4> reskate_heights : register(t3);
 Texture2D<uint> reskate_stencil : register(t4);
 Texture2D<float4> reskate_body : register(t5);
 Texture2D<float4> reskate_body_ray : register(t6);
+Texture2D<float4> reskate_ground : register(t7);
 // reskate_body's w: 1 + the part of the body (Engine/Game/Skater/skater_body.h), 0 off the skater.
 static const float reskate_body_head = 2, reskate_body_left_hand = 4, reskate_body_right_hand = 8;
 // The game's mark in the stencil on every skater and every board: the player's, other players', one dropped on the
@@ -126,11 +142,11 @@ inline constexpr std::size_t value_count = screen_shader::value_count;
 
 // Client thread. The plugin's shader, on until clear(owner) (or the plugin goes): `name` its file, `bytes` its content
 // as check_file found it to be `kind`, `values` its numbers, `heights` whether the ground heights are measured for it,
-// `body` whether the local skater's body coordinates are drawn for it (t5).
+// `body` whether the local skater's body coordinates are drawn for it (t5), `ground` whether the raised surface is (t7).
 // Empty, or why it is not drawn (another plugin's is on; it did not compile, the driver refused it, or it took too long
 // on the GPU, which keeps the same file off for the rest of the run).
 std::string set(std::string_view owner, std::string_view name, std::shared_ptr<const std::string> bytes, Kind kind,
-                const std::array<float, value_count>& values, bool heights, bool body = false) noexcept;
+                const std::array<float, value_count>& values, bool heights, bool body = false, std::optional<Ground> ground = std::nullopt) noexcept;
 void clear(std::string_view owner = {}) noexcept;
 // The owner's data (t2): float4s, at most most_data_bytes; kept until replaced. Empty, or why not.
 std::string set_data(std::string_view owner, std::shared_ptr<const std::string> bytes) noexcept;

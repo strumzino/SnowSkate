@@ -1312,6 +1312,9 @@ public:
         std::array<float, screen_shader::value_count> values{};
         bool heights{};
         bool body{};
+        // `ground`: the world's upward surfaces raised by `lift` metres, as a mesh over the depth (t7). Lift, then how
+        // upward a surface must face to be raised (the up part of its direction, 0 to 1).
+        std::optional<std::array<float, 2>> ground;
     };
     virtual std::string world_shader(std::string_view /*plugin*/, std::optional<WorldShader>) { return unavailable; }
     // Its data (float4s, at most 64 KB; none: none), where its near distance is measured (for 300 ms), and its average
