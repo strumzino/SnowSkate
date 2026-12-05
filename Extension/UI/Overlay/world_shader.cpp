@@ -847,14 +847,15 @@ GroundPixel vs_ground(uint id : SV_VertexID) {
     const float d = ground_depth_at(p);
     if (!(d > 0 && d < 1)) return o;
     const float3 here = ground_point(float2(p), d);
-    // Its surface's direction from its neighbours a step away, on each axis the one nearer in depth (an edge against
-    // something further away does not bend it), facing the camera.
-    const float dl = ground_depth_at(p - int2(step, 0)), dr = ground_depth_at(p + int2(step, 0));
-    const float du = ground_depth_at(p - int2(0, step)), dd = ground_depth_at(p + int2(0, step));
+    // Its surface's direction from its neighbours a pixel away (a step away, a thin top seen from low down took the face
+    // under it or what is behind it, and was not raised), on each axis the one nearer in depth (an edge against something
+    // further away does not bend it), facing the camera.
+    const float dl = ground_depth_at(p - int2(1, 0)), dr = ground_depth_at(p + int2(1, 0));
+    const float du = ground_depth_at(p - int2(0, 1)), dd = ground_depth_at(p + int2(0, 1));
     const bool use_right = dr > 0 && (abs(dr - d) < abs(dl - d) || !(dl > 0));
     const bool use_down = dd > 0 && (abs(dd - d) < abs(du - d) || !(du > 0));
-    float3 x_way = ground_point(float2(p + int2(use_right ? step : -step, 0)), use_right ? dr : dl) - here;
-    float3 y_way = ground_point(float2(p + int2(0, use_down ? step : -step)), use_down ? dd : du) - here;
+    float3 x_way = ground_point(float2(p + int2(use_right ? 1 : -1, 0)), use_right ? dr : dl) - here;
+    float3 y_way = ground_point(float2(p + int2(0, use_down ? 1 : -1)), use_down ? dd : du) - here;
     if (!use_right) x_way = -x_way;
     if (!use_down) y_way = -y_way;
     float3 normal = cross(y_way, x_way);
