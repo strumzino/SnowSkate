@@ -722,6 +722,13 @@ Interpolated vs_main(uint id : SV_VertexID) {
 float ps_depth(Interpolated input) : SV_Target { return depth.Load(int3(int2(input.position.xy), 0)); }
 // And its stencil into ours (t4 is the game's own here).
 uint ps_stencil(Interpolated input) : SV_Target { return stencil.Load(int3(int2(input.position.xy), 0)).g; }
+// Under Wine (Proton, a Steam Deck): .r and .g together. There D3D12 runs on Vulkan, where a view of the stencil gives it in
+// .r; read in .g alone, the copy came out empty on a Steam Deck, and a world shader's snow lay on the skaters (2026-12-06).
+// Where the stencil is given in .g as well, the two are the same; where it is not, .g is 0.
+uint ps_stencil_wine(Interpolated input) : SV_Target {
+    const uint2 v = stencil.Load(int3(int2(input.position.xy), 0));
+    return v.r | v.g;
+}
 // The body's coordinates: the skeleton's vertices placed on the screen by the CPU (clip space), each with where it is in
 // the rest pose.
 // the rest pose and its body (w: 1 + skater_body.h's, the same for a whole triangle), and the camera's ray to it in the rest
@@ -848,7 +855,7 @@ struct Compiled {
     std::atomic<int> state{}; // 0 not started, 1 compiling, 2 ready, 3 failed
 };
 Compiled& compiled() { static auto* value = new Compiled; return *value; }
-constexpr std::pair<const char*, const char*> builtin_entries[]{{"vs_main", "vs_5_0"}, {"ps_measure", "ps_5_0"}, {"ps_depth", "ps_5_0"}, {"ps_stencil", "ps_5_0"}, {"vs_body", "vs_5_0"}, {"ps_body", "ps_5_0"}};
+constexpr std::pair<const char*, const char*> builtin_entries[]{{"vs_main", "vs_5_0"}, {"ps_measure", "ps_5_0"}, {"ps_depth", "ps_5_0"}, {"ps_stencil", "ps_5_0"}, {"ps_stencil_wine", "ps_5_0"}, {"vs_body", "vs_5_0"}, {"ps_body", "ps_5_0"}};
 void start_compiling() {
     auto& c = compiled();
     int idle = 0;
@@ -928,8 +935,23 @@ bool build_single(Shared& s, const char* entry, DXGI_FORMAT format, ComPtr<ID3D1
     }
     return true;
 }
+// Whether the game runs under Wine (Proton): its ntdll has wine_get_version, Windows' has not.
+bool under_wine() {
+    static const bool wine = [] {
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return ntdll && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+    }();
+    return wine;
+}
 bool build_depth_pipeline(Shared& s) {
-    return build_single(s, "ps_depth", depth_copy_format, s.depth_pipeline) && build_single(s, "ps_stencil", stencil_copy_format, s.stencil_pipeline);
+    // The stencil read as Wine's D3D12 gives it there (ps_stencil_wine), said once.
+    const bool wine = under_wine();
+    static std::atomic<bool> said{};
+    if (!said.exchange(true))
+        logging::printf(logging::Level::info, logging::Channel::graphics, "World shader: the game's stencil is read %s.",
+                        wine ? "as under Wine (Proton): its .r and .g together" : "from its .g");
+    return build_single(s, "ps_depth", depth_copy_format, s.depth_pipeline) &&
+           build_single(s, wine ? "ps_stencil_wine" : "ps_stencil", stencil_copy_format, s.stencil_pipeline);
 }
 // The plugin's shader's pipeline for the picture's format: null while ReSkate's are compiling, or when the driver
 // refuses it (the program is refused then). Under asked()'s lock.
