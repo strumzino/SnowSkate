@@ -3943,10 +3943,11 @@ struct WorldApi {
         shader.kind = file.kind;
         return result(L, game_of(plugin).screen_shader(plugin.id(), std::move(shader)));
     }
-    // world.shader(file, {values = {...}, heights = bool, body = bool}): the plugin's own pixel shader in the game's lit
-    // picture of the world, before its UI (Extension/UI/Overlay/world_shader.h says what it is given), on until nil. One
-    // plugin's at a time. `heights`: the ground heights round the camera are measured for it (t3). `body`: the local
-    // skater's body coordinates are drawn for it (t5; needs "skater.read"). True, or false and why it is not drawn; a file
+    // world.shader(file, {values = {...}, heights = bool, body = bool, memory = bool}): the plugin's own pixel shader in the
+    // game's lit picture of the world, before its UI (Extension/UI/Overlay/world_shader.h says what it is given), on until
+    // nil. One plugin's at a time. `heights`: the ground heights round the camera are measured for it (t3). `body`: the
+    // local skater's body coordinates are drawn for it (t5; needs "skater.read"). `memory`: what it writes through
+    // SV_Target1 is kept and given back to it next frame (t7). True, or false and why it is not drawn; a file
     // that is not a shader at all, or options that are not as said, are an error.
     static int world_shader_set(lua_State* L) {
         auto& plugin = plugin_of(L);
@@ -3971,6 +3972,10 @@ struct WorldApi {
             shader.body = lua_toboolean(L, -1) != 0;
             lua_pop(L, 1);
             if (shader.body) need(L, plugin, "skater.read", "reskate.world.shader's body");
+            lua_getfield(L, 2, "memory");
+            if (!lua_isnil(L, -1) && lua_type(L, -1) != LUA_TBOOLEAN) luaL_error(L, "a world shader's memory is true or false");
+            shader.memory = lua_toboolean(L, -1) != 0;
+            lua_pop(L, 1);
         }
         const auto& file = shader_file(L, plugin, path, "world shader");
         shader.bytes = file.bytes;

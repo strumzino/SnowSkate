@@ -1312,6 +1312,7 @@ public:
         std::array<float, screen_shader::value_count> values{};
         bool heights{};
         bool body{};
+        bool memory{}; // what it writes through SV_Target1 kept for it, read back next frame (t7)
     };
     virtual std::string world_shader(std::string_view /*plugin*/, std::optional<WorldShader>) { return unavailable; }
     // Its data (float4s, at most 64 KB; none: none), where its near distance is measured (for 300 ms), and its average
