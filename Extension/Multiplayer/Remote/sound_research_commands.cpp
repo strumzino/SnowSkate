@@ -13,13 +13,13 @@ void register_sound_research_commands(Commands& registry) {
     // (Three words, each its own argument: one argument of text took a single word, and `sound log 20` was turned down
     // as too many arguments, 2026-12-07.)
     auto verb = argument("verb", Type::text, true);
-    verb.complete = [](const Model&, auto) { return std::vector<std::string>{"log", "put", "flag", "off"}; };
+    verb.complete = [](const Model&, auto) { return std::vector<std::string>{"log", "put", "flag", "airmute", "off"}; };
     auto first = argument("seconds|offset", Type::text, true);
     auto second = argument("value|byte", Type::text, true);
     auto command = action("sound",
                           "Research into the local skater's sound updates: log [seconds] (each update's values into the log, 20 a "
                           "second), put <offset> <value> (that float in every update; offsets in hex), flag <offset> <byte> (that "
-                          "flag byte, 0x1ec on), off (none put).",
+                          "flag byte, 0x1ec on), airmute (the bearings quiet in the air, not while flicking), off (none put).",
                           Group::console, {std::move(verb), std::move(first), std::move(second)});
     command.run = [](const Model&, const Values& values, const Output& out) {
         std::string line;
@@ -55,10 +55,12 @@ void register_sound_research_commands(Commands& registry) {
                 }
                 out(multiplayer::research_sound_put(offset, byte, 1));
             }
+        } else if (verb == "airmute") {
+            out(multiplayer::research_sound_air_mute());
         } else if (verb == "off") {
             out(multiplayer::research_sound_put(0, 0, 0));
         } else {
-            out("sound log [seconds] | sound put <offset> <value> | sound flag <offset> <byte> | sound off");
+            out("sound log [seconds] | sound put <offset> <value> | sound flag <offset> <byte> | sound airmute | sound off");
         }
     };
     registry.add(std::move(command));
