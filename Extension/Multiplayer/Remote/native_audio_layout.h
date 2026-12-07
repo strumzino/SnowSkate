@@ -43,6 +43,9 @@ inline constexpr std::size_t audio_airborne_flag = 0x1f0;
 // Another, 0 while the board is flicked in the air and 1 otherwise there (0 through the one late kickflip logged, 1 through
 // every ollie, 2026-12-07): the airborne flag left as the game has it while this is 0 keeps a late flick's sound.
 inline constexpr std::size_t audio_unflicked_flag = 0x1fd;
+// Two more, one for each foot while walking: each goes 1, 0, 1 every step, in turn (the log of a walk, 2026-12-07). A step
+// sounds as one changes: either held at 0 or at 1, that foot's steps are quiet (the console's `sound flag`).
+inline constexpr std::array<std::size_t, 2> audio_foot_flags{0x1f6, 0x210};
 struct alignas(16) NativeAudioFrame {
     std::array<std::byte, 0x220> bytes{};
 };

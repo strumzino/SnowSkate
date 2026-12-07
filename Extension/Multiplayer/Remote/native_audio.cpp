@@ -67,6 +67,7 @@ struct State {
     std::array<std::atomic<Address>, max_remote_players> components{};
     std::atomic<std::size_t> bound{};
     std::atomic<bool> air_quiet{}, air_flicks{}; // set_air_sounds_quiet
+    std::atomic<bool> feet_quiet{};              // set_foot_sounds_quiet
 #if defined(DINGOSDK_DEV_TOOLS)
     // Research (`sound` in the console): the local skater's sound updates logged as merged, until this time (us), at most
     // every log_every_us; and one value put into every update: research_size bytes (4 or 1) at research_offset (0: none).
@@ -214,13 +215,19 @@ void submit_hook(Address handle, const NativeAudioFrame *frame) {
                 }
                 // The board quiet in the air (set_air_sounds_quiet): the airborne flag at 0 in every update, the whole
                 // state sent (a value the game did not mark as changed is not read).
-                if (s.air_quiet.load(std::memory_order_acquire)) {
+                const bool feet_quiet = s.feet_quiet.load(std::memory_order_acquire);
+                if (s.air_quiet.load(std::memory_order_acquire) || feet_quiet) {
                     if (!send_full) {
                         full = *s.accumulated;
                         copy(&full, &snapshot, masks.data());
                         if (sound_word) put_surface_sound(s, full, sound_word);
                         send_full = true;
                     }
+                    // The feet quiet (set_foot_sounds_quiet): each foot's flag held, so no step is taken.
+                    if (feet_quiet)
+                        for (const auto foot : audio_foot_flags) audio_put(full, foot, std::uint8_t{1});
+                }
+                if (s.air_quiet.load(std::memory_order_acquire)) {
                     // Keeping flicks: the game's own flag while the board is being flicked (its state as it now is: as
                     // given, with this update's changes).
                     std::uint8_t airborne = 0;
@@ -414,6 +421,12 @@ void follow_local_sound() noexcept {
     std::lock_guard lock(s.mutex);
     *s.as_given = *s.accumulated;
     s.surface_used.store(true, std::memory_order_release);
+}
+void set_foot_sounds_quiet(bool quiet) noexcept {
+    auto &s = state();
+    if (quiet) follow_local_sound();
+    if (s.feet_quiet.exchange(quiet, std::memory_order_acq_rel) != quiet)
+        s.surface_resend.store(true, std::memory_order_release); // (the game's own state sent whole once, the feet with it)
 }
 void set_air_sounds_quiet(bool quiet, bool flicks) noexcept {
     auto &s = state();
