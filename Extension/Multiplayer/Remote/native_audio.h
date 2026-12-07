@@ -19,4 +19,11 @@ void set_surface_sound(std::uint32_t word, std::uint32_t fields = ~0U) noexcept;
 // Whether a surface sound has been set in this run: only then is the local skater's sound followed outside a
 // session (prepare_audio_capture) and read before it is passed on.
 bool surface_sound_used() noexcept;
+#if defined(DINGOSDK_DEV_TOOLS)
+// Research (`sound` in the console, development builds): the local skater's sound updates into the log for `seconds`
+// (1 to 60), 20 a second; and one value put into every update (`size` 4: a float at a value offset; 1: a flag byte at
+// 0x1ec on; offset 0: none). Each says what it did.
+std::string research_sound_log(double seconds) noexcept;
+std::string research_sound_put(std::uint32_t offset, std::uint32_t bits, unsigned size) noexcept;
+#endif
 } // namespace dingosdk::multiplayer
