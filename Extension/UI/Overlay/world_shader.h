@@ -49,9 +49,13 @@
 //       Extension/Skater/xray.h) posed by the skinning and seen by the camera the game drew that very picture with, grown
 //       by body_reach over its surface to take in the clothes, and drawn front-most first: so a mark kept by it stays on
 //       the body as the skater and the camera move, which a place found from the depth and the camera cannot;
+//   t7  its memory (when asked for: `memory`): what it wrote through SV_Target1 the last time it was drawn (float4 a pixel,
+//       16-bit floats, the picture's size; all 0 when new). Last frame's only while reskate_last_right.w is 1 (it was drawn
+//       last frame); read it where the pixel was then (reskate_last_*) to keep something from frame to frame, as a game's
+//       temporal anti-aliasing does;
 //   s0  linear filtering, clamped; s1 the nearest pixel, clamped.
 // Its input: SV_Position (pixels) and TEXCOORD0 (0..1 across, y down); its output one float4 at SV_Target0, which
-// replaces the pixel of the world's picture (alpha is not blended).
+// replaces the pixel of the world's picture (alpha is not blended), and with `memory` one at SV_Target1 too (t7 next frame).
 //
 // It runs on the GPU in the game's frame, so it is watched there: each frame is timed, and one that takes more than
 // world_budget_ms a frame on average (or world_long_frames frames over world_frame_most_ms in one stretch: one alone
@@ -98,6 +102,7 @@ StructuredBuffer<float4> reskate_heights : register(t3);
 Texture2D<uint> reskate_stencil : register(t4);
 Texture2D<float4> reskate_body : register(t5);
 Texture2D<float4> reskate_body_ray : register(t6);
+Texture2D<float4> reskate_memory : register(t7);
 // reskate_body's w: 1 + the part of the body (Engine/Game/Skater/skater_body.h), 0 off the skater.
 static const float reskate_body_head = 2, reskate_body_left_hand = 4, reskate_body_right_hand = 8;
 // The game's mark in the stencil on every skater and every board: the player's, other players', one dropped on the
@@ -130,11 +135,12 @@ inline constexpr std::size_t value_count = screen_shader::value_count;
 
 // Client thread. The plugin's shader, on until clear(owner) (or the plugin goes): `name` its file, `bytes` its content
 // as check_file found it to be `kind`, `values` its numbers, `heights` whether the ground heights are measured for it,
-// `body` whether the local skater's body coordinates are drawn for it (t5).
+// `body` whether the local skater's body coordinates are drawn for it (t5), `memory` whether what it writes through SV_Target1
+// is kept for it (t7).
 // Empty, or why it is not drawn (another plugin's is on; it did not compile, the driver refused it, or it took too long
 // on the GPU, which keeps the same file off for the rest of the run).
 std::string set(std::string_view owner, std::string_view name, std::shared_ptr<const std::string> bytes, Kind kind,
-                const std::array<float, value_count>& values, bool heights, bool body = false) noexcept;
+                const std::array<float, value_count>& values, bool heights, bool body = false, bool memory = false) noexcept;
 void clear(std::string_view owner = {}) noexcept;
 // The owner's data (t2): float4s, at most most_data_bytes; kept until replaced. Empty, or why not.
 std::string set_data(std::string_view owner, std::shared_ptr<const std::string> bytes) noexcept;

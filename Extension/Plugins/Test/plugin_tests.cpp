@@ -816,6 +816,7 @@ struct FakeGame final : Game {
         calls.push_back(std::format("world {} {} {} {} {} {:.2f} {:.2f}", plugin, s->file, static_cast<int>(s->kind), s->bytes ? s->bytes->size() : 0,
                                     s->heights, s->values[0], s->values[47]));
         if (s->body) calls.push_back(std::format("world body {} {}", plugin, s->file));
+        if (s->memory) calls.push_back(std::format("world memory {} {}", plugin, s->file));
         return {};
     }
     std::string world_shader_data(std::string_view plugin, std::shared_ptr<const std::string> bytes) override {
@@ -7505,6 +7506,8 @@ void plugins_run_a_world_shader() {
         local values = {}
         for i = 1, 48 do values[i] = i / 2 end
         assert(reskate.world.shader("shaders/tint.hlsl", {values = values, heights = true}))
+        assert(reskate.world.shader("shaders/tint.dxil", {memory = true}))
+        assert(not pcall(reskate.world.shader, "shaders/tint.dxil", {memory = 1}), "memory is true or false")
         assert(reskate.world.shader("shaders/tint.dxil"))
         local data = buffer.create(32)
         buffer.writef32(data, 0, 1.5)
@@ -7533,6 +7536,7 @@ void plugins_run_a_world_shader() {
           "HLSL reaches the game with its values and the heights asked for\n" + environment.all());
     check(game.called(std::format("world world shaders/tint.dxil 2 {} false 0.00 0.00", files.at("shaders/tint.dxil").size())),
           "DXIL reaches the game as DXIL, with no heights unless asked\n" + environment.all());
+    check(game.called("world memory world shaders/tint.dxil"), "Its memory is asked for\n" + environment.all());
     check(game.called("world data world 32 1.50") && game.called("world data world none"), "Its data as float4s, and none");
     check(game.called("world anchor world 1.0 2.0 3.0") && game.called("world anchor world none"), "Its anchor, and none");
     check(game.called("world world none"), "nil ends it");
@@ -7544,7 +7548,7 @@ void plugins_run_a_world_shader() {
     )"}})});
     ticks(host, environment, 1);
     check(environment.logged("[sneaky] world false false false false false"), "world.shader is needed\n" + environment.all());
-    check(!game.called("world sneaky") && !game.called("world data sneaky") && !game.called("world anchor sneaky"),
+    check(!game.called("world sneaky") && !game.called("world memory sneaky") && !game.called("world data sneaky") && !game.called("world anchor sneaky"),
           "Nothing of a plugin without it reaches the game");
     check(!game.called("world body world"), "The body is not asked for by a plugin without skater.read");
     // With "skater.read" too, the body coordinates are asked for.
