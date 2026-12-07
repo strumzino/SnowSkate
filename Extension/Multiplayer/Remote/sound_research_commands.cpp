@@ -10,15 +10,21 @@ namespace dingosdk::console {
 // follow. Started to find what plays the bearings spinning while the board is in the air (2026-12-07), which no value
 // that rises while rolling turned down (the sound-research branch, 2026-11-14).
 void register_sound_research_commands(Commands& registry) {
-    auto arguments = argument("verb", Type::text, true);
-    arguments.complete = [](const Model&, auto) { return std::vector<std::string>{"log", "put", "flag", "off"}; };
+    // (Three words, each its own argument: one argument of text took a single word, and `sound log 20` was turned down
+    // as too many arguments, 2026-12-07.)
+    auto verb = argument("verb", Type::text, true);
+    verb.complete = [](const Model&, auto) { return std::vector<std::string>{"log", "put", "flag", "off"}; };
+    auto first = argument("seconds|offset", Type::text, true);
+    auto second = argument("value|byte", Type::text, true);
     auto command = action("sound",
                           "Research into the local skater's sound updates: log [seconds] (each update's values into the log, 20 a "
                           "second), put <offset> <value> (that float in every update; offsets in hex), flag <offset> <byte> (that "
                           "flag byte, 0x1ec on), off (none put).",
-                          Group::console, {std::move(arguments)});
+                          Group::console, {std::move(verb), std::move(first), std::move(second)});
     command.run = [](const Model&, const Values& values, const Output& out) {
-        std::istringstream words(values.empty() ? std::string{} : std::get<std::string>(values[0]));
+        std::string line;
+        for (const auto& value : values) line += std::get<std::string>(value) + " ";
+        std::istringstream words(line);
         std::string verb;
         words >> verb;
         if (verb == "log") {
