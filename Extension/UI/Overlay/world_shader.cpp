@@ -260,7 +260,10 @@ struct Shared {
     bool scene_unsafe{};                     // this frame: a split barrier on it
     std::uint64_t scene_copied_frame{~std::uint64_t{0}}; // the frame its stencil was last copied in (snapshot_scene_stencil)
     bool said_scene_batch{};                 // whether it is finished in a batch of its own has been said
-    std::uint64_t scene_first_frame{~std::uint64_t{0}}; // the frame the first finished depth was seen in
+    std::uint64_t scene_first_frame{~std::uint64_t{0}}; // the frame the finished depths are being looked at for
+    ComPtr<ID3D12Resource> scene_frame_best; // that frame's largest smaller one finished before the world's (held till settled)
+    std::uint64_t scene_frame_area{};
+    bool scene_main_done{};                  // the world's depth finished in that frame: none after it counts
     ID3D12Resource* scene_candidate{};       // that first one (null: the world's depth), and in how many frames in a row
     std::uint64_t scene_candidate_frame{};
     unsigned scene_run{};
@@ -479,6 +482,7 @@ void forget_scene_depth(Shared& s) {
     scene_depth_now.store(nullptr);
     s.scene_stencil_known = false;
     s.scene_candidate = nullptr;
+    s.scene_frame_best.Reset();
     s.scene_run = 0;
     s.scene_first_frame = ~std::uint64_t{0};
 }
@@ -3279,29 +3283,50 @@ void release() noexcept {
         s.scene_depth = nullptr;
         scene_depth_now.store(nullptr);
         s.scene_candidate = nullptr;
+        s.scene_frame_best.Reset();
         s.scene_run = 0;
         s.depth_state_known = false;
         s.failed = false;
     } catch (...) {}
 }
 // A screen-shaped depth finished (from being written to being read, whole or its depth plane, on a direct list): the
-// first of each frame is the scene's own (Shared::scene_depth). Taken as it once it has been first three frames in a
-// row; the world's depth first: none apart from it. Under the lock.
+// largest of those smaller than the world's finished before it each frame is the scene's own (Shared::scene_depth). Taken
+// as it once it has been that three frames in a row; the world's depth first: none apart from it. Each frame's is settled
+// as the next frame's first is seen. Under the lock.
+// (The first of each frame was taken at first: at 1280x720 the game also keeps a 960x540 depth whose stencil is not the
+// skaters' marks, finished first in some frames and not in others; it was taken and given up again dozens of times a
+// minute, and each time the whole screen counted as skaters for a few frames and the snow blinked off, 2026-12-07.)
+void settle_scene_depth(Shared& s, ID3D12Resource* first, std::uint64_t frame);
 void note_finished_depth(Shared& s, ID3D12Resource* resource) {
-    if (!s.main_depth || s.scene_first_frame == s.frame) return;
-    s.scene_first_frame = s.frame;
-    ID3D12Resource* first = resource == s.main_depth ? nullptr : resource;
-    if (first) {
-        // Only a smaller one with a stencil plane: one of the world's own size is another of its kind, not the scene's.
-        const auto desc = first->GetDesc();
-        if (!depth_shaped(desc, s.width, s.height) || desc.Width >= s.depth_width || desc.Height >= s.depth_height ||
-            stencil_read_format(s, desc) == DXGI_FORMAT_UNKNOWN)
-            first = nullptr;
+    if (!s.main_depth) return;
+    if (s.scene_first_frame != s.frame) {
+        if (s.scene_first_frame != ~std::uint64_t{0}) settle_scene_depth(s, s.scene_frame_best.Get(), s.scene_first_frame);
+        s.scene_first_frame = s.frame;
+        s.scene_frame_best.Reset();
+        s.scene_frame_area = 0;
+        s.scene_main_done = false;
     }
-    if (first == s.scene_candidate && s.scene_candidate_frame + 1 == s.frame) ++s.scene_run;
+    if (s.scene_main_done) return;
+    if (resource == s.main_depth) {
+        s.scene_main_done = true;
+        return;
+    }
+    // Only a smaller one with a stencil plane: one of the world's own size is another of its kind, not the scene's.
+    const auto desc = resource->GetDesc();
+    if (!depth_shaped(desc, s.width, s.height) || desc.Width >= s.depth_width || desc.Height >= s.depth_height ||
+        stencil_read_format(s, desc) == DXGI_FORMAT_UNKNOWN)
+        return;
+    const std::uint64_t area = desc.Width * std::uint64_t{desc.Height};
+    if (area > s.scene_frame_area) {
+        s.scene_frame_area = area;
+        s.scene_frame_best = resource;
+    }
+}
+void settle_scene_depth(Shared& s, ID3D12Resource* first, std::uint64_t frame) {
+    if (first == s.scene_candidate && s.scene_candidate_frame + 1 == frame) ++s.scene_run;
     else s.scene_run = 1;
     s.scene_candidate = first;
-    s.scene_candidate_frame = s.frame;
+    s.scene_candidate_frame = frame;
     if (s.scene_run < 3 || first == s.scene_depth) return;
     retire(s, s.scene_depth_hold);
     s.scene_depth_hold = first;
