@@ -25,5 +25,6 @@ bool surface_sound_used() noexcept;
 // 0x1ec on; offset 0: none). Each says what it did.
 std::string research_sound_log(double seconds) noexcept;
 std::string research_sound_put(std::uint32_t offset, std::uint32_t bits, unsigned size) noexcept;
+std::string research_sound_air_mute() noexcept;
 #endif
 } // namespace dingosdk::multiplayer

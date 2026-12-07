@@ -72,6 +72,9 @@ struct State {
     std::atomic<std::uint64_t> log_until{};
     std::uint64_t log_next{}; // under mutex
     std::atomic<std::uint32_t> research_offset{}, research_bits{}, research_size{};
+    // And the bearings kept quiet in the air: 0x1f0 (1 in the air) put at 0 while the game has it at 1, except while 0x1fd
+    // is 0 (the board flicked: it went to 0 for the one late kickflip logged, and stayed 1 through every ollie, 2026-12-07).
+    std::atomic<bool> research_air_mute{};
 #endif
 };
 State &state() {
@@ -211,7 +214,8 @@ void submit_hook(Address handle, const NativeAudioFrame *frame) {
 #if defined(DINGOSDK_DEV_TOOLS)
                 // Research: one value put into every update, the whole state sent with every field marked (a value
                 // the game did not mark as changed is not read).
-                if (const auto offset = s.research_offset.load(std::memory_order_acquire); offset) {
+                const bool air_mute = s.research_air_mute.load(std::memory_order_acquire);
+                if (const auto offset = s.research_offset.load(std::memory_order_acquire); offset || air_mute) {
                     if (!send_full) {
                         full = *s.accumulated;
                         copy(&full, &snapshot, masks.data());
@@ -219,8 +223,16 @@ void submit_hook(Address handle, const NativeAudioFrame *frame) {
                         send_full = true;
                     }
                     const auto bits = s.research_bits.load(std::memory_order_acquire);
-                    if (s.research_size.load(std::memory_order_acquire) == 1) audio_put(full, offset, static_cast<std::uint8_t>(bits));
-                    else audio_put(full, offset, bits);
+                    if (offset && s.research_size.load(std::memory_order_acquire) == 1) audio_put(full, offset, static_cast<std::uint8_t>(bits));
+                    else if (offset) audio_put(full, offset, bits);
+                    if (air_mute) {
+                        // The game's own state as it now is (as given, with this update's changes).
+                        NativeAudioFrame game = *s.as_given;
+                        copy(&game, &given, masks.data());
+                        const auto airborne = audio_value<std::uint8_t>(game, 0x1f0);
+                        const bool flicked = audio_value<std::uint8_t>(game, 0x1fd) == 0;
+                        audio_put(full, 0x1f0, static_cast<std::uint8_t>(airborne && !flicked ? 0 : airborne));
+                    }
                 }
 #endif
                 if (send_full) {
@@ -395,10 +407,16 @@ std::string research_sound_log(double seconds) noexcept {
         return "The sound updates could not be logged.";
     }
 }
+std::string research_sound_air_mute() noexcept {
+    research_follow();
+    state().research_air_mute.store(true, std::memory_order_release);
+    return "The bearings are kept quiet in the air (0x1f0 put at 0 there), except while the board is flicked (0x1fd at 0).";
+}
 std::string research_sound_put(std::uint32_t offset, std::uint32_t bits, unsigned size) noexcept {
     auto &s = state();
     if (!offset) {
         s.research_offset.store(0, std::memory_order_release);
+        s.research_air_mute.store(false, std::memory_order_release);
         s.surface_resend.store(true, std::memory_order_release); // (the game's own state sent whole once)
         return "No value is put into the sound updates now.";
     }
