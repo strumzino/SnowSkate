@@ -231,6 +231,7 @@ const Commands &game_commands() {
         register_item_commands(*result);
 #if defined(DINGOSDK_DEV_TOOLS)
         register_capture_commands(*result);
+        register_sound_research_commands(*result);
 #endif
         register_trainer_commands(*result);
         register_replay_keyframes_commands(*result);

@@ -34,6 +34,7 @@ void register_item_commands(Commands &);
 // Extension/Rendering/Capture/capture_commands.cpp: `capture depth`, research for reskate.capture
 // (development builds).
 void register_capture_commands(Commands &);
+void register_sound_research_commands(Commands &);
 #endif
 void register_trainer_commands(Commands &);
 void register_replay_keyframes_commands(Commands &);

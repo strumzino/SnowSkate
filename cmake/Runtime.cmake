@@ -292,12 +292,13 @@ add_library(dingosdk_runtime SHARED
     Extension/Rendering/frame_generation_retain.cpp
     Extension/Boot/game_fatal_dump.cpp)
 
-# The research tools that are whole files (cmake/ProjectOptions.cmake, DINGOSDK_DEV_TOOLS): `ui dump`
-# and `capture depth`. The rest are guarded where they are.
+# The research tools that are whole files (cmake/ProjectOptions.cmake, DINGOSDK_DEV_TOOLS): `ui dump`,
+# `capture depth` and `sound`. The rest are guarded where they are.
 if(DINGOSDK_DEV_TOOLS)
     target_sources(dingosdk_runtime PRIVATE
         Extension/UI/NativeMenu/native_menu_dump.cpp
-        Extension/Rendering/Capture/capture_commands.cpp)
+        Extension/Rendering/Capture/capture_commands.cpp
+        Extension/Multiplayer/Remote/sound_research_commands.cpp)
 endif()
 
 target_link_libraries(dingosdk_runtime PRIVATE dingosdk_logging dingosdk_profiler dingosdk_supported_build dingosdk_overlay dingosdk_console_core dingosdk_steam_restart_guard

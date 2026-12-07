@@ -18,6 +18,7 @@
 #include <mutex>
 #include <memory>
 #include <format>
+#include <bit>
 #include <cstring>
 
 namespace dingosdk::multiplayer {
@@ -65,6 +66,13 @@ struct State {
     // has ever stored one plus one. The bound grows before the component is stored.
     std::array<std::atomic<Address>, max_remote_players> components{};
     std::atomic<std::size_t> bound{};
+#if defined(DINGOSDK_DEV_TOOLS)
+    // Research (`sound` in the console): the local skater's sound updates logged as merged, until this time (us), at most
+    // every log_every_us; and one value put into every update: research_size bytes (4 or 1) at research_offset (0: none).
+    std::atomic<std::uint64_t> log_until{};
+    std::uint64_t log_next{}; // under mutex
+    std::atomic<std::uint32_t> research_offset{}, research_bits{}, research_size{};
+#endif
 };
 State &state() {
     static auto *s = new State;
@@ -200,6 +208,21 @@ void submit_hook(Address handle, const NativeAudioFrame *frame) {
                     copy(&full, &given, masks.data());
                     send_full = true;
                 }
+#if defined(DINGOSDK_DEV_TOOLS)
+                // Research: one value put into every update, the whole state sent with every field marked (a value
+                // the game did not mark as changed is not read).
+                if (const auto offset = s.research_offset.load(std::memory_order_acquire); offset) {
+                    if (!send_full) {
+                        full = *s.accumulated;
+                        copy(&full, &snapshot, masks.data());
+                        if (sound_word) put_surface_sound(s, full, sound_word);
+                        send_full = true;
+                    }
+                    const auto bits = s.research_bits.load(std::memory_order_acquire);
+                    if (s.research_size.load(std::memory_order_acquire) == 1) audio_put(full, offset, static_cast<std::uint8_t>(bits));
+                    else audio_put(full, offset, bits);
+                }
+#endif
                 if (send_full) {
                     for (const auto off : {0x164, 0x130, 0x124})
                         audio_put(full, off, UINT32_MAX);
@@ -227,6 +250,29 @@ void submit_hook(Address handle, const NativeAudioFrame *frame) {
         s.queue.push(audio_state(*s.accumulated), now_us());
         ++s.captured;
         s.capture_issue.clear();
+#if defined(DINGOSDK_DEV_TOOLS)
+        // Research: the merged state (what the component now holds) into the log: the 9 values at 0x80, every
+        // float of audio_float_offsets that is not 0, and the flag bytes from 0x1ec.
+        if (const auto until = s.log_until.load(std::memory_order_acquire); until) {
+            const auto t = now_us();
+            if (t > until) {
+                s.log_until.store(0, std::memory_order_release);
+                logging::log(logging::Level::info, logging::Channel::runtime, "Skater sound research: logging ended.");
+            } else if (t >= s.log_next) {
+                s.log_next = t + 50000; // 20 a second
+                const auto &f = *s.accumulated;
+                std::string line = "Skater sound research: head";
+                for (std::size_t i = 0; i < 9; ++i)
+                    line += std::format(" {:.3g}", audio_value<float>(f, 0x80 + (i / 3) * 16 + (i % 3) * 4));
+                line += " |";
+                for (const auto off : audio_float_offsets)
+                    if (const auto v = audio_value<float>(f, off); v != 0.0f) line += std::format(" {:x}={:.4g}", off, v);
+                line += " | flags";
+                for (std::size_t i = 0; i < audio_flag_count; ++i) line += std::format(" {:02x}", audio_value<std::uint8_t>(f, 0x1ec + i));
+                logging::log(logging::Level::info, logging::Channel::runtime, "{}", line);
+            }
+        }
+#endif
     } catch (const std::exception &e) {
         s.capture_issue = e.what();
     }
@@ -328,6 +374,46 @@ void prepare_audio_capture(Address base, const NativeFrame &local) noexcept {
         s.capture_issue = e.what();
     }
 }
+#if defined(DINGOSDK_DEV_TOOLS)
+// Research (`sound` in the console): the local sound is followed from now on, as a surface sound does.
+void research_follow() noexcept {
+    auto &s = state();
+    if (s.surface_used.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(s.mutex);
+    *s.as_given = *s.accumulated;
+    s.surface_used.store(true, std::memory_order_release);
+}
+std::string research_sound_log(double seconds) noexcept {
+    try {
+        research_follow();
+        auto &s = state();
+        s.log_until.store(now_us() + static_cast<std::uint64_t>(std::clamp(seconds, 1.0, 60.0) * 1e6), std::memory_order_release);
+        if (!s.local_component.load(std::memory_order_acquire))
+            return "Logging the local skater's sound updates, once the game is followed (in a level, with a skater).";
+        return std::format("Logging the local skater's sound updates for {:.0f} s, 20 a second, into the log.", std::clamp(seconds, 1.0, 60.0));
+    } catch (...) {
+        return "The sound updates could not be logged.";
+    }
+}
+std::string research_sound_put(std::uint32_t offset, std::uint32_t bits, unsigned size) noexcept {
+    auto &s = state();
+    if (!offset) {
+        s.research_offset.store(0, std::memory_order_release);
+        s.surface_resend.store(true, std::memory_order_release); // (the game's own state sent whole once)
+        return "No value is put into the sound updates now.";
+    }
+    const bool is_float = offset >= 0x80 && offset < 0xac ? (offset - 0x80) % 16 < 12 && offset % 4 == 0
+                                                           : std::find(audio_float_offsets.begin(), audio_float_offsets.end(), offset) != audio_float_offsets.end();
+    const bool is_flag = offset >= 0x1ec && offset < 0x1ec + audio_flag_count;
+    if (size == 4 && !is_float) return std::format("{:#x} is not one of the sound update's values (0x80 to 0xa8, or audio_float_offsets).", offset);
+    if (size == 1 && !is_flag) return std::format("{:#x} is not one of the flag bytes (0x1ec to {:#x}).", offset, 0x1ec + audio_flag_count - 1);
+    research_follow();
+    s.research_bits.store(bits, std::memory_order_release);
+    s.research_size.store(size, std::memory_order_release);
+    s.research_offset.store(offset, std::memory_order_release);
+    return std::format("Putting {} at {:#x} into every local sound update.", size == 1 ? std::format("the byte {:#x}", bits) : std::format("{}", std::bit_cast<float>(bits)), offset);
+}
+#endif
 void set_surface_sound(std::uint32_t word, std::uint32_t fields) noexcept {
     auto &s = state();
     if (word && !s.surface_used.load(std::memory_order_acquire)) {
