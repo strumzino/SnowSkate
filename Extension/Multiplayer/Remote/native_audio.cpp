@@ -66,6 +66,7 @@ struct State {
     // has ever stored one plus one. The bound grows before the component is stored.
     std::array<std::atomic<Address>, max_remote_players> components{};
     std::atomic<std::size_t> bound{};
+    std::atomic<bool> air_quiet{}, air_flicks{}; // set_air_sounds_quiet
 #if defined(DINGOSDK_DEV_TOOLS)
     // Research (`sound` in the console): the local skater's sound updates logged as merged, until this time (us), at most
     // every log_every_us; and one value put into every update: research_size bytes (4 or 1) at research_offset (0: none).
@@ -210,6 +211,25 @@ void submit_hook(Address handle, const NativeAudioFrame *frame) {
                     full = *s.as_given;
                     copy(&full, &given, masks.data());
                     send_full = true;
+                }
+                // The board quiet in the air (set_air_sounds_quiet): the airborne flag at 0 in every update, the whole
+                // state sent (a value the game did not mark as changed is not read).
+                if (s.air_quiet.load(std::memory_order_acquire)) {
+                    if (!send_full) {
+                        full = *s.accumulated;
+                        copy(&full, &snapshot, masks.data());
+                        if (sound_word) put_surface_sound(s, full, sound_word);
+                        send_full = true;
+                    }
+                    // Keeping flicks: the game's own flag while the board is being flicked (its state as it now is: as
+                    // given, with this update's changes).
+                    std::uint8_t airborne = 0;
+                    if (s.air_flicks.load(std::memory_order_acquire)) {
+                        NativeAudioFrame game = *s.as_given;
+                        copy(&game, &given, masks.data());
+                        if (audio_value<std::uint8_t>(game, audio_unflicked_flag) == 0) airborne = audio_value<std::uint8_t>(game, audio_airborne_flag);
+                    }
+                    audio_put(full, audio_airborne_flag, airborne);
                 }
 #if defined(DINGOSDK_DEV_TOOLS)
                 // Research: one value put into every update, the whole state sent with every field marked (a value
@@ -386,15 +406,25 @@ void prepare_audio_capture(Address base, const NativeFrame &local) noexcept {
         s.capture_issue = e.what();
     }
 }
-#if defined(DINGOSDK_DEV_TOOLS)
-// Research (`sound` in the console): the local sound is followed from now on, as a surface sound does.
-void research_follow() noexcept {
+// The local sound followed from now on (read, changed and passed on), as a surface sound does: what the game has sent so far
+// kept as it gave it.
+void follow_local_sound() noexcept {
     auto &s = state();
     if (s.surface_used.load(std::memory_order_acquire)) return;
     std::lock_guard lock(s.mutex);
     *s.as_given = *s.accumulated;
     s.surface_used.store(true, std::memory_order_release);
 }
+void set_air_sounds_quiet(bool quiet, bool flicks) noexcept {
+    auto &s = state();
+    if (quiet) follow_local_sound();
+    s.air_flicks.store(quiet && flicks, std::memory_order_release);
+    if (s.air_quiet.exchange(quiet, std::memory_order_acq_rel) != quiet)
+        s.surface_resend.store(true, std::memory_order_release); // (the game's own state sent whole once, the flag with it)
+}
+#if defined(DINGOSDK_DEV_TOOLS)
+// Research (`sound` in the console): the local sound is followed from now on.
+void research_follow() noexcept { follow_local_sound(); }
 std::string research_sound_log(double seconds) noexcept {
     try {
         research_follow();

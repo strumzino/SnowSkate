@@ -36,6 +36,13 @@ inline std::uint32_t portable_material(std::uint32_t word) noexcept {
 inline bool audio_material(std::uint16_t offset) noexcept {
     return std::find(audio_material_offsets.begin(), audio_material_offsets.end(), offset) != audio_material_offsets.end();
 }
+// A flag byte of the sound update: 1 while the board is in the air, from the pop to the landing. The board's sounds in the
+// air (the bearings spinning, a flick) play only while it is 1: put at 0, they are quiet and nothing else is (the console's
+// `sound flag 1f0 0`, 2026-12-07).
+inline constexpr std::size_t audio_airborne_flag = 0x1f0;
+// Another, 0 while the board is flicked in the air and 1 otherwise there (0 through the one late kickflip logged, 1 through
+// every ollie, 2026-12-07): the airborne flag left as the game has it while this is 0 keeps a late flick's sound.
+inline constexpr std::size_t audio_unflicked_flag = 0x1fd;
 struct alignas(16) NativeAudioFrame {
     std::array<std::byte, 0x220> bytes{};
 };
