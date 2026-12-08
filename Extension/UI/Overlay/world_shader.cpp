@@ -357,7 +357,7 @@ struct Shared {
     D3D12_RESOURCE_STATES stencil_state{}; // and its stencil plane's
     bool depth_elsewhere{}; // a list for another queue changed the depth's state this frame
     bool main_seen{};      // the main depth went through a barrier since the last present
-    unsigned main_missed{}; // presents in a row it did not: after 30 another may take its place
+    unsigned main_missed{}; // presents in a row it did not: after 2 another of its size may take its place, after smaller_after a smaller one
     // One of the same size seen in its place, and in how many frames in a row (it takes over after 3).
     ID3D12Resource* candidate{};
     std::uint64_t candidate_frame{};
