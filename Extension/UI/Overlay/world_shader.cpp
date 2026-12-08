@@ -256,8 +256,8 @@ struct Shared {
     // performance mode) and the only screen-sized depth is an upscaled copy whose stencil is all 0 (`capture depth`): the
     // skaters went unmarked, and a world shader's snow lay on them. The world's depth stays the screen-sized one (its
     // depth is the scene's, upscaled); the stencil is copied from this one, each pixel of ours from the one under it.
-    // Found as the largest screen-shaped depth smaller than the world's to be finished before it each frame, three frames
-    // in a row (note_finished_depth); none (null) while none is.
+    // Found as the largest screen-shaped depth smaller than the world's to be finished before it each frame, about a second
+    // of frames in a row (scene_take_frames; note_finished_depth); none (null) while none is.
     ID3D12Resource* scene_depth{};
     ComPtr<ID3D12Resource> scene_depth_hold; // (held as main_depth_hold is)
     bool scene_stencil_known{};
@@ -3409,8 +3409,8 @@ void release() noexcept {
 }
 // A screen-shaped depth finished (from being written to being read, whole or its depth plane, on a direct list): the
 // largest of those smaller than the world's finished before it each frame is the scene's own (Shared::scene_depth). Taken
-// as it once it has been that three frames in a row; the world's depth first: none apart from it. Each frame's is settled
-// as the next frame's first is seen. Under the lock.
+// as it once it has been that scene_take_frames frames in a row (about a second), and given up for none (the world's depth
+// first) after three. Each frame's is settled as the next frame's first is seen. Under the lock.
 // (The first of each frame was taken at first: at 1280x720 the game also keeps a 960x540 depth whose stencil is not the
 // skaters' marks, finished first in some frames and not in others; it was taken and given up again dozens of times a
 // minute, and each time the whole screen counted as skaters for a few frames and the snow blinked off, 2026-12-07.)
@@ -3440,12 +3440,17 @@ void note_finished_depth(Shared& s, ID3D12Resource* resource) {
         s.scene_frame_best = resource;
     }
 }
+// (Three at first: with no upscaler at all the game now and then finishes a 960x540 depth before the world's for a few frames
+// running; it was taken for the scene's for a few frames each time, its stencil (not the skaters' marks) with it, and the
+// snow blinked off, the whole screen marked as skaters (Show Skater Mask, 2026-12-08). With an upscaler the scene's is first
+// in every frame, so it is taken all the same, a second later.)
+constexpr unsigned scene_take_frames = 120;
 void settle_scene_depth(Shared& s, ID3D12Resource* first, std::uint64_t frame) {
     if (first == s.scene_candidate && s.scene_candidate_frame + 1 == frame) ++s.scene_run;
     else s.scene_run = 1;
     s.scene_candidate = first;
     s.scene_candidate_frame = frame;
-    if (s.scene_run < 3 || first == s.scene_depth) return;
+    if (s.scene_run < (first ? scene_take_frames : 3u) || first == s.scene_depth) return;
     retire(s, s.scene_depth_hold);
     s.scene_depth_hold = first;
     s.scene_depth = first;
