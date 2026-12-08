@@ -2621,6 +2621,30 @@ std::atomic<bool> tracking{}; // a world shader is on: the game's lists are foll
 // thread has no known state there).
 thread_local std::unordered_map<ID3D12GraphicsCommandList*, ListState> list_states;
 thread_local bool drawing_inside{}; // our own calls on a game's list: not the game's state
+// Each list's render target and depth views as it bound them, copied (ListState::targets and depth point at these). D3D12
+// reads the views a list binds at the moment it binds them, and the game may write others into the same places after: put
+// back from where the game had them, a draw inside could have bound whatever was there by then. Made once a list, kept past
+// its resets (a reset puts its ListState back to new).
+struct TargetCopies {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12DescriptorHeap> targets, depth;
+    UINT target_step{};
+};
+thread_local std::unordered_map<ID3D12GraphicsCommandList*, TargetCopies> target_copies;
+TargetCopies* copies_of(ID3D12GraphicsCommandList* list) {
+    auto& c = target_copies[list];
+    if (c.targets && c.depth) return &c;
+    if (!c.device && FAILED(list->GetDevice(IID_PPV_ARGS(&c.device)))) return nullptr;
+    D3D12_DESCRIPTOR_HEAP_DESC heap{};
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    heap.NumDescriptors = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
+    if (!c.targets && FAILED(c.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&c.targets)))) return nullptr;
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    heap.NumDescriptors = 1;
+    if (!c.depth && FAILED(c.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&c.depth)))) return nullptr;
+    c.target_step = c.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    return &c;
+}
 // Each list's latest Reset, on whatever thread: what a thread followed of a list since reset on another is not its state.
 std::mutex list_resets_mutex;
 std::unordered_map<ID3D12GraphicsCommandList*, std::uint64_t> list_resets;
@@ -2829,11 +2853,31 @@ void STDMETHODCALLTYPE hooked_targets(ID3D12GraphicsCommandList* list, UINT coun
         st.has_targets = true;
         st.target_count = std::min<UINT>(count, static_cast<UINT>(st.targets.size()));
         st.single = single;
-        // One handle and a range from it, or a handle each.
-        const UINT handles = single ? std::min<UINT>(st.target_count, 1) : st.target_count;
-        if (targets) std::copy_n(targets, handles, st.targets.begin());
         st.has_depth = depth != nullptr;
-        if (depth) st.depth = *depth;
+        // Copied now, as D3D12 read them (TargetCopies): one handle and a range from it, or a handle each, into a range of
+        // ours. Without a copy the list's state is not known, and nothing is drawn inside it.
+        auto* const c = (st.target_count && targets) || depth ? copies_of(list) : nullptr;
+        if ((st.target_count && targets) || depth) {
+            if (!c) {
+                st.complete = false;
+                return;
+            }
+        }
+        if (st.target_count && targets) {
+            const auto own = c->targets->GetCPUDescriptorHandleForHeapStart();
+            if (single) {
+                c->device->CopyDescriptorsSimple(st.target_count, own, targets[0], D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            } else {
+                for (UINT i = 0; i < st.target_count; ++i)
+                    c->device->CopyDescriptorsSimple(1, {own.ptr + SIZE_T{c->target_step} * i}, targets[i], D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            }
+            st.targets[0] = own;
+            for (UINT i = 1; i < st.target_count; ++i) st.targets[i] = {own.ptr + SIZE_T{c->target_step} * i};
+        }
+        if (depth) {
+            st.depth = c->depth->GetCPUDescriptorHandleForHeapStart();
+            c->device->CopyDescriptorsSimple(1, st.depth, *depth, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+        }
     }
 }
 
