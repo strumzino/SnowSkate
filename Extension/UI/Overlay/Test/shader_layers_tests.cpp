@@ -101,6 +101,14 @@ int main() {
         expect(!together.add({{1, 1.0}}, 4, 16.0), "61 ms over 4 frames is 15.25 a frame: within 16");
     }
     {
+        Budget budget;
+        for (int frame = 1; frame <= 120; ++frame) {
+            const auto verdict = budget.add(22.63, 120, 12.0, 100.0, 3, 24);
+            expect(verdict.average.has_value() == (frame % 24 == 0), "report GPU estimates every 24 samples");
+            expect(verdict.over == (frame == 120), "reporting early does not change the refusal window");
+        }
+    }
+    {
         // Two plugins shipping the same file (one program, 7) are two layers: each timed and turned off as its own. With a
         // third at 2.7 ms, 6.3 ms together is over the screen shaders' 6: only the third goes (the review, 2026-12-08).
         Budgets budgets;

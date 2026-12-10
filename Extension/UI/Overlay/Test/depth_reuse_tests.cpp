@@ -1,4 +1,5 @@
 #include "Extension/UI/Overlay/depth_reuse.h"
+#include "Extension/UI/Overlay/scene_stencil_choice.h"
 
 #include <cstdio>
 #include <initializer_list>
@@ -27,6 +28,23 @@ bool reused(std::initializer_list<ReuseNote> lists) {
 } // namespace
 
 int main() {
+    {
+        d::SceneStencilChoice choice;
+        int scene{}, replacement{};
+        for (unsigned frame = 1; frame < 120; ++frame)
+            expect(!choice.change(nullptr, &scene, frame, false, false), "an unknown smaller depth must be stable");
+        expect(choice.change(nullptr, &scene, 120, false, false), "confirm the stable scene depth");
+        for (unsigned frame = 121; frame <= 150; ++frame)
+            expect(!choice.change(&scene, nullptr, frame, true, false), "a successful stencil copy keeps the source when it was not a candidate");
+        for (unsigned frame = 151; frame <= 173; ++frame)
+            expect(!choice.change(&scene, nullptr, frame, false, false), "a brief gap must not send the stencil back to full resolution");
+        expect(choice.change(&scene, nullptr, 174, false, false), "release a scene depth that really went away");
+        choice = {};
+        expect(!choice.change(nullptr, &replacement, 10, false, true), "a replacement still needs consecutive frames");
+        expect(!choice.change(nullptr, &replacement, 12, false, true), "a gap starts a fresh run");
+        expect(!choice.change(nullptr, &replacement, 13, false, true), "do not accept a two-frame candidate");
+        expect(choice.change(nullptr, &replacement, 14, false, true), "reacquire a confirmed size without a full warm-up");
+    }
     {
         // A depth just found, finished and then its memory reused on the same list: not copied.
         ReuseNote list;

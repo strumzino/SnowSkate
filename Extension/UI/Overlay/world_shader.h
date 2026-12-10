@@ -202,10 +202,9 @@ bool on() noexcept;
 using GroundTop = std::optional<float> (*)(float x, float z, float top, float bottom);
 // Client thread, every tick: while a world shader asks for the ground heights, some cells round the camera are measured.
 void measure_heights(GroundTop ground_top) noexcept;
-// Client thread, every tick: whether the world is being played now (a level in play, no game menu open). The shader
-// is drawn only once that has held for two seconds, never on the front page, in menus or while a level loads. `in_menu`:
-// a game menu is why not (the shader goes a quarter of a second later); otherwise (the game not ready a moment) it goes
-// only after 2.5 s.
+// Client thread, every tick: whether a level is in play and whether a game menu is open. Wait for two seconds
+// when entering play. A menu over a ready level suspends drawing after a quarter second and resumes at once;
+// a brief interruption outside a menu only suspends drawing after 2.5 s.
 void allow(bool playing, bool in_menu = false) noexcept;
 
 // Render thread (the overlay), with its graphics: the device, the game's queue and the queues' table (through the

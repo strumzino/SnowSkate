@@ -91,14 +91,14 @@ struct Budget {
     bool refused{};
     std::string why;
     struct Verdict {
-        std::optional<double> average; // at a stretch's end: its time a frame on average
+        std::optional<double> average; // at the end of the stretch, or at the requested reporting interval
         bool over{};                   // that average was over the budget
         bool too_long{};               // `long_most` frames over `frame_most` in this stretch
     };
     // One frame's time: over `most` ms a frame on average over `stretch` frames, or `long_most` frames over `frame_most`
     // in one stretch, and it is over its budget. A long frame is left out of the average (one can be long for a reason
     // that is not the shader's: the game's window left and come back to, another program on the GPU), and counted.
-    Verdict add(double time, unsigned stretch, double most, double frame_most, unsigned long_most) {
+    Verdict add(double time, unsigned stretch, double most, double frame_most, unsigned long_most, unsigned report_every = 0) {
         Verdict verdict;
         if (time > frame_most) {
             verdict.too_long = ++long_frames >= long_most;
@@ -109,6 +109,8 @@ struct Budget {
             verdict.average = ms / frames;
             verdict.over = *verdict.average > most;
             restart();
+        } else if (report_every && frames % report_every == 0) {
+            verdict.average = ms / frames;
         }
         return verdict;
     }
