@@ -1765,8 +1765,10 @@ public:
             world_shader::clear(plugin);
             return {};
         }
+        std::optional<world_shader::Ground> ground;
+        if (shader->ground) ground = world_shader::Ground{(*shader->ground)[0], (*shader->ground)[1]};
         return world_shader::set(plugin, shader->file, shader->bytes, shader->kind, shader->values, shader->heights, shader->body, shader->data_most,
-                                 shader->layer, shader->memory);
+                                 shader->layer, shader->memory, ground);
     }
     template <class Layers>
     static std::vector<ShaderLayer> shader_layers(const Layers& layers) {

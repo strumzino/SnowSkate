@@ -1371,6 +1371,9 @@ public:
         std::size_t data_most{screen_shader::world_data_most_bytes};
         int layer{};
         bool memory{}; // what it writes through SV_Target1 kept for it, read back next frame (t7)
+        // `ground`: the world's upward surfaces raised by `lift` metres, as a mesh over the depth (t8). Lift, then how
+        // upward a surface must face to be raised (the up part of its direction, 0 to 1).
+        std::optional<std::array<float, 2>> ground;
     };
     virtual std::string world_shader(std::string_view /*plugin*/, std::optional<WorldShader>) { return unavailable; }
     // The plugins' shaders on (reskate.world.shaders, reskate.screen.shaders), in the order they are drawn: whose, its

@@ -60,7 +60,9 @@ constexpr DXGI_FORMAT stencil_copy_format = DXGI_FORMAT_R8_UINT;
 // After them, each layer's memory (t7, `memory`; a null view for a layer that keeps none), set for each layer as its own
 // table (root parameter 4).
 constexpr UINT memory_views_first = 5;
-constexpr UINT views_each = memory_views_first + static_cast<UINT>(most_layers);
+// Last, the ground layer (t8, `ground`): one for every layer, in the main table (root parameter 1).
+constexpr UINT ground_view_at = memory_views_first + static_cast<UINT>(most_layers);
+constexpr UINT views_each = ground_view_at + 1;
 // The local skater's body coordinates (t5, body_reach): a float target the size of the picture, with a depth of its own
 // for the front-most, drawn from the x-ray's skeleton.
 constexpr DXGI_FORMAT body_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -69,10 +71,14 @@ constexpr DXGI_FORMAT body_ray_format = DXGI_FORMAT_R32G32B32A32_FLOAT; // (t6: 
 // picture's size, written and read in turn, each layer its own.
 constexpr DXGI_FORMAT memory_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 // The RTV heap: the picture, the picture drawn inside a game's list, our stencil copy, our depth copy, the measurements,
-// the body's coordinates and its ray (0 to 6); then each layer's memory written on our list, and inside a game's; and one
-// for clearing a new memory.
+// the body's coordinates and its ray (0 to 6); then each layer's memory written on our list, and inside a game's; one
+// for clearing a new memory; and the ground layer (draw_ground).
 constexpr UINT memory_targets_ours = 7, memory_targets_inside = memory_targets_ours + static_cast<UINT>(most_layers),
-               memory_target_cleared = memory_targets_inside + static_cast<UINT>(most_layers), target_count = memory_target_cleared + 1;
+               memory_target_cleared = memory_targets_inside + static_cast<UINT>(most_layers), ground_target_slot = memory_target_cleared + 1,
+               target_count = ground_target_slot + 1;
+// The ground layer (t8): where in the world the raised surface a pixel shows is, and 1 + the pixel it rose from.
+constexpr DXGI_FORMAT ground_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+constexpr UINT ground_constants = 20; // its pass's root constants: the camera (four float4s) and (lift, facing, step, across)
 // A vertex: where on the screen (clip space), where in the rest pose (and 1 + its body), and the camera's ray to it in the rest
 // pose (for each metre along the view) with how far along the view it is.
 constexpr UINT body_vertex_bytes = 48;
@@ -181,6 +187,7 @@ struct Shader {
     bool heights{};
     bool body{};
     bool memory{}; // what it writes through SV_Target1 kept for it, read back next frame as t7
+    std::optional<Ground> ground; // the raised surface asked for (t8)
     std::string data;                         // the plugin's float4s (set_data)
     std::size_t data_most{most_data_bytes};   // the room it asked for (set's data_most)
     std::uint64_t data_version{};             // (counted with Asked::counter: no two layers' are the same)
@@ -245,6 +252,16 @@ void refuse_heavy(screen_shader::detail::Budget& budget, std::string_view name, 
 }
 std::atomic<bool> wanted{};      // a world shader is on
 std::atomic<bool> body_wanted{}; // one asked for the body's coordinates (t5), and is not refused
+// One asked for the raised surface (t8), raised by ground_lift where it faces up at least ground_facing (the first layer's
+// that asks: there is one ground layer for all of them).
+std::atomic<bool> ground_wanted{};
+std::atomic<float> ground_lift{}, ground_facing{};
+std::atomic<bool> view_followed{}; // the x-ray made ready for either: the renderer's view is followed (the camera the depth was drawn with)
+bool view_wanted() { return body_wanted.load() || ground_wanted.load(); }
+// The x-ray followed while the body or the ground is asked for, and let go once neither is.
+void follow_view(bool follow) {
+    if (follow != view_followed.exchange(follow)) xray::prepare("world shader", follow);
+}
 Shader* shader_of(Asked& a, std::string_view owner) {
     const auto found = std::find_if(a.shaders.begin(), a.shaders.end(), [&](const Shader& sh) { return sh.owner == owner; });
     return found == a.shaders.end() ? nullptr : &*found;
@@ -282,16 +299,23 @@ void place(Asked& a) {
         a.shaders, most_layers, data_pool_bytes, [&](const Shader& sh) { return live(a, sh); }, [](const Shader& sh) { return sh.placed; },
         [](const Shader& sh) { return data_room(sh.data_most); });
     bool body = false, any = false;
+    const Ground* ground = nullptr;
     for (std::size_t i = 0; i < a.shaders.size(); ++i) {
         auto& sh = a.shaders[i];
         sh.placed = places[i];
         if (!sh.placed) continue;
         any = true;
         body = body || sh.body;
+        if (!ground && sh.ground) ground = &*sh.ground;
     }
-    // Follow the x-ray pose while the body is asked for.
-    if (body != body_wanted.load()) xray::prepare("world shader", body);
+    if (ground) {
+        ground_lift.store(std::clamp(ground->lift, 0.005f, 0.5f));
+        ground_facing.store(std::clamp(ground->facing, 0.0f, 1.0f));
+    }
+    // Follow the x-ray pose (and the renderer's view) while the body or the ground is asked for.
+    follow_view(body || ground);
     body_wanted.store(body);
+    ground_wanted.store(ground != nullptr);
     wanted.store(any);
 }
 // After the layers changed (set, cleared, the player's order or choices): their order, then their places. Under asked()'s
@@ -449,6 +473,13 @@ struct Shared {
     ComPtr<ID3D12DescriptorHeap> body_depth_view;
     ComPtr<ID3D12RootSignature> body_root;
     ComPtr<ID3D12PipelineState> body_pipeline;
+    // The ground layer (draw_ground, t8): its target and depth, the depth's view, its own root signature (root constants and
+    // our depth and stencil copies) and pipeline; whether it could not be made (said once), and whether it was left clear.
+    ComPtr<ID3D12Resource> ground_target, ground_depth;
+    ComPtr<ID3D12DescriptorHeap> ground_depth_view;
+    ComPtr<ID3D12RootSignature> ground_root;
+    ComPtr<ID3D12PipelineState> ground_pipeline;
+    bool ground_failed{}, ground_cleared{};
     const void* body_mesh{};
     UINT body_index_count{};
     UINT64 body_slice{};
@@ -1098,17 +1129,176 @@ float ps_measure(Interpolated input) : SV_Target {
     const float side = (k < 16u ? -0.06 : 0.06);
     return measure_at(anchor.xyz + float3(0, -0.4 + (k % 16u) * 0.13, 0) + right_focal.xyz * side);
 }
+// The ground layer (t8): a mesh over our depth copy, a vertex every ground_lift.z pixels, each where the depth puts it in the
+// world, raised by ground_lift.x where its surface faces up at least ground_lift.y and it is not a skater; drawn with a depth
+// of its own (reversed, as the game's), and kept only in front of the world and near where it rose from.
+cbuffer ReSkateGround : register(b1) {
+    float4 ground_right_focal; // the camera the depth was drawn with: right, focal length (pixels)
+    float4 ground_up_width;    // up, the depth's width
+    float4 ground_back_height; // back (it looks along -back), the depth's height
+    float4 ground_eye_near;    // where it is, the near distance the depth is over
+    float4 ground_lift;        // the lift (metres), the facing, the step (pixels), the vertices across
+};
+Texture2D<float> ground_depth : register(t8);
+Texture2D<uint> ground_stencil : register(t9);
+struct GroundPixel {
+    float4 position : SV_Position;
+    float3 world : TEXCOORD0;
+    noperspective float2 source : TEXCOORD1; // the depth's pixel it rose from (its middle)
+    noperspective float keep : TEXCOORD2;    // 1 at a vertex kept: below 1 anywhere on a triangle with one left out
+    noperspective float edge : TEXCOORD3;    // 1 at a vertex raised at a top edge whose top is not seen (vs_ground)
+};
+float ground_depth_at(int2 p) {
+    p = clamp(p, int2(0, 0), int2(ground_up_width.w, ground_back_height.w) - 1);
+    return ground_depth.Load(int3(p, 0));
+}
+float3 ground_point(float2 p, float d) {
+    const float a = (p.x + 0.5 - ground_up_width.w * 0.5) / ground_right_focal.w;
+    const float b = (ground_back_height.w * 0.5 - (p.y + 0.5)) / ground_right_focal.w;
+    const float3 ray = ground_right_focal.xyz * a + ground_up_width.xyz * b - ground_back_height.xyz;
+    return ground_eye_near.xyz + ray * (ground_eye_near.w / max(d, 1e-7));
+}
+// Drawn as one triangle strip a row of the grid (the instance): each vertex worked out twice, not once for each of the six
+// triangles that meet at it.
+GroundPixel vs_ground(uint id : SV_VertexID, uint row : SV_InstanceID) {
+    const uint2 cell = uint2(id >> 1, row + (id & 1u));
+    const int step = (int)ground_lift.z;
+    const int2 size = int2(ground_up_width.w, ground_back_height.w);
+    const int2 p = min(int2(cell) * step, size - 1);
+    GroundPixel o;
+    o.source = float2(p) + 0.5;
+    o.keep = 0;
+    o.edge = 0;
+    o.world = float3(0, 0, 0);
+    // A vertex left out stays at its own pixel, so a triangle with it in stays small (and is discarded whole).
+    o.position = float4(o.source.x / ground_up_width.w * 2 - 1, 1 - o.source.y / ground_back_height.w * 2, 0, 1);
+    const float d = ground_depth_at(p);
+    if (!(d > 0 && d < 1)) return o;
+    const float3 here = ground_point(float2(p), d);
+    // Not past 40 m along the view: a lift of centimetres is less than a pixel there, and every triangle
+    // out there cost as much as a near one.
+    if (dot(here - ground_eye_near.xyz, -ground_back_height.xyz) > 40.0) return o;
+    // Its surface's direction from its neighbours a pixel away (a step away, a thin top seen from low down took the face
+    // under it or what is behind it, and was not raised), on each axis the one nearer in depth (an edge against something
+    // further away does not bend it), facing the camera.
+    const float dl = ground_depth_at(p - int2(1, 0)), dr = ground_depth_at(p + int2(1, 0));
+    const float du = ground_depth_at(p - int2(0, 1)), dd = ground_depth_at(p + int2(0, 1));
+    const bool use_right = dr > 0 && (abs(dr - d) < abs(dl - d) || !(dl > 0));
+    const bool use_down = dd > 0 && (abs(dd - d) < abs(du - d) || !(du > 0));
+    float3 x_way = ground_point(float2(p + int2(use_right ? 1 : -1, 0)), use_right ? dr : dl) - here;
+    float3 y_way = ground_point(float2(p + int2(0, use_down ? 1 : -1)), use_down ? dd : du) - here;
+    if (!use_right) x_way = -x_way;
+    if (!use_down) y_way = -y_way;
+    float3 normal = cross(y_way, x_way);
+    const float squared = dot(normal, normal);
+    normal = squared > 1e-20 ? normal * rsqrt(squared) : float3(0, 1, 0);
+    if (dot(normal, ground_eye_near.xyz - here) < 0) normal = -normal;
+    const bool skater = (ground_stencil.Load(int3(p, 0)) & 0x20u) != 0;
+    float raised = skater ? 0 : smoothstep(ground_lift.y - 0.1, ground_lift.y + 0.05, normal.y);
+    // Rounded at an edge, as a layer lies: within about one and a half lifts of where its surface drops away (a box's or a
+    // kerb's edge, a step down), the lift eases off on a quarter circle, so the edge is a shoulder, not a step. Raised the
+    // whole lift right to the edge, it stood off it as a sharp slab (2026-12-05). Looked for a lift and a half out on the
+    // screen in four ways, two points each: the first under this surface's plane by half a lift is where it drops.
+    if (raised > 0) {
+        const float along_view = dot(here - ground_eye_near.xyz, -ground_back_height.xyz);
+        const float reach = (ground_lift.x * 1.5 + 0.02) * ground_right_focal.w / max(along_view, 0.05); // pixels
+        if (reach >= 1.5) {
+            const float drop = max(ground_lift.x * 0.5, 0.01);
+            const int2 ways[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
+            float nearest = 1;
+            [unroll] for (int w = 0; w < 4; ++w) {
+                [unroll] for (int k = 1; k <= 2; ++k) {
+                    const float t = k / 2.0;
+                    const int2 q = p + int2(round(float2(ways[w]) * reach * t));
+                    const float dq = ground_depth_at(q);
+                    const bool dropped = !(dq > 0) || dot(ground_point(float2(q), dq) - here, normal) < -drop;
+                    if (dropped) nearest = min(nearest, t - 0.25);
+                }
+            }
+            raised *= sin(saturate(nearest) * 1.5707963);
+        }
+    }
+    // A top edge whose top is not seen: a ledge or a wall seen from level with its top or from under it shows only its face,
+    // its top edge against something much further away (or the sky) just over it. Its top is taken to be there and raised:
+    // so a layer on it shows over the edge as a band, from below and from level, where the top itself has no pixels at all
+    // (2026-12-05). Every vertex on the face within a band under the edge is raised by the whole lift, so the band's top is
+    // even: the vertices on the edge's own pixel alone, a few along it at a time, made teeth and dashes of it (the clips,
+    // 2026-12-05). Found looking up the screen two pixels at a time, staying on one smooth surface, for something much
+    // further away just over it; not on leaves (rough two and six pixels about), not facing down. Marked (edge) for the
+    // shader, which draws the layer where it shows in front of what is behind the edge (ps_ground), not on the face.
+    if (!skater && raised < 0.5 && normal.y > -0.3) {
+        const float along_view = dot(here - ground_eye_near.xyz, -ground_back_height.xyz);
+        const float lift_pixels = ground_lift.x * ground_right_focal.w / max(along_view, 0.05);
+        const int band = (int)clamp(lift_pixels * 1.5 + 4, 4, 24);
+        // Smooth here, close and a little wider, both ways: a face, a kerb, a rail's side; leaves are not.
+        const float d_l2 = ground_depth_at(p - int2(2, 0)), d_r2 = ground_depth_at(p + int2(2, 0));
+        const float d_l6 = ground_depth_at(p - int2(6, 0)), d_r6 = ground_depth_at(p + int2(6, 0));
+        const float d_d2 = ground_depth_at(p + int2(0, 2)), d_d6 = ground_depth_at(p + int2(0, 6));
+        const bool smooth = d_l2 > 0 && d_r2 > 0 && d_l6 > 0 && d_r6 > 0 && d_d2 > 0 && d_d6 > 0 &&
+                            abs(d_l2 - 2 * d + d_r2) < d * 0.006 && abs(d_l6 - 2 * d + d_r6) < d * 0.02 &&
+                            abs(d - 2 * d_d2 + ground_depth_at(p + int2(0, 4))) < d * 0.006 &&
+                            abs(d - 2 * ground_depth_at(p + int2(0, 3)) + d_d6) < d * 0.02;
+        if (smooth) {
+            float last = d;
+            bool edge = false;
+            [loop] for (int j = 2; j <= band; j += 2) {
+                const float dj = ground_depth_at(p - int2(0, j));
+                if (!(dj > 0) || dj < last * 0.85) { edge = true; break; } // (much further away just over it, or the sky)
+                if (dj > last * 1.15) break;                                // (something nearer over it: not its top)
+                last = dj;
+            }
+            if (edge) {
+                raised = 1;
+                o.edge = 1;
+            }
+        }
+    }
+    o.world = here + float3(0, ground_lift.x * raised, 0);
+    const float3 v = o.world - ground_eye_near.xyz;
+    const float along = max(dot(v, -ground_back_height.xyz), 1e-4);
+    // Clip space as the picture's: x and y on the screen, w how far along the view, z the near distance, so z / w is the
+    // reversed depth the game's is (near / distance).
+    o.position = float4(dot(v, ground_right_focal.xyz) * ground_right_focal.w / (ground_up_width.w * 0.5),
+                        dot(v, ground_up_width.xyz) * ground_right_focal.w / (ground_back_height.w * 0.5), ground_eye_near.w, along);
+    o.keep = 1;
+    return o;
+}
+float4 ps_ground(GroundPixel input) : SV_Target {
+    if (input.keep < 0.999) discard;
+    const float near = ground_eye_near.w;
+    const float distance = near / max(input.position.z, 1e-7);
+    // In front of the world at this pixel, or within a little of it (the raised surface just over its own ground).
+    const float there = ground_depth_at(int2(input.position.xy));
+    if (there > 0 && distance > near / there * 1.002 + 0.01) discard;
+    // Near the surface it rose from: a triangle across a jump in depth (an object's edge against what is behind it) is
+    // far from what that pixel shows; the side of a raised ledge is within its lift of it.
+    const int2 from = int2(input.source);
+    const float d_from = ground_depth_at(from);
+    if (!(d_from > 0)) discard;
+    const float3 base = ground_point(float2(from), d_from);
+    const float step_metres = near / d_from / ground_right_focal.w * ground_lift.z; // a step's width face-on, there
+    if (length(input.world - base) > ground_lift.x * 1.5 + step_metres * 3) discard;
+    const float pixel = 1 + floor(input.source.y) * ground_up_width.w + floor(input.source.x);
+    // A top's layer raised at an edge only where it shows in front of what is behind the edge (the sky, or something much
+    // further away), not over the face the band rose from, which it lies on, a little up.
+    const bool over_behind = !(there > 0) || distance < near / there * 0.95 - 0.05;
+    return float4(input.world, input.edge > 0.01 && over_behind ? -pixel : pixel);
+}
 )hlsl";
 
 bool build_root(Shared& s) {
     if (s.root) return true;
-    std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges{};
+    std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 2; // t0 the picture, t1 the depth
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[1].NumDescriptors = 3; // t4 the stencil, t5 the body, t6 its ray, after t0 and t1 (t2 and t3 are root views)
     ranges[1].BaseShaderRegister = 4;
     ranges[1].OffsetInDescriptorsFromTableStart = 2;
+    ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[2].NumDescriptors = 1; // t8 the ground layer, after the layers' memories
+    ranges[2].BaseShaderRegister = 8;
+    ranges[2].OffsetInDescriptorsFromTableStart = ground_view_at;
     // t7, each layer's memory: a table of its own, set for each layer (its view among the slot's memory_views_first on).
     D3D12_DESCRIPTOR_RANGE memory_range{};
     memory_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -1167,7 +1357,8 @@ struct Compiled {
     std::atomic<int> state{}; // 0 not started, 1 compiling, 2 ready, 3 failed
 };
 Compiled& compiled() { static auto* value = new Compiled; return *value; }
-constexpr std::pair<const char*, const char*> builtin_entries[]{{"vs_main", "vs_5_0"}, {"ps_measure", "ps_5_0"}, {"ps_depth", "ps_5_0"}, {"ps_stencil", "ps_5_0"}, {"vs_body", "vs_5_0"}, {"ps_body", "ps_5_0"}};
+constexpr std::pair<const char*, const char*> builtin_entries[]{{"vs_main", "vs_5_0"}, {"ps_measure", "ps_5_0"}, {"ps_depth", "ps_5_0"}, {"ps_stencil", "ps_5_0"}, {"vs_body", "vs_5_0"}, {"ps_body", "ps_5_0"},
+                                                                {"vs_ground", "vs_5_0"}, {"ps_ground", "ps_5_0"}};
 void start_compiling() {
     auto& c = compiled();
     int idle = 0;
@@ -1311,7 +1502,9 @@ bool build_list(Shared& s) {
         s.upload_cpu = static_cast<std::uint8_t*>(cpu);
         D3D12_DESCRIPTOR_HEAP_DESC views{};
         views.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        views.NumDescriptors = views_each * static_cast<UINT>(detail::views_parts); // (the shader's allocators', the draws inside the game's lists', the copies')
+        // (the shader's allocators', the draws inside the game's lists', the copies'; then two for each copy allocator's ground
+        // pass, draw_ground: our depth and stencil copies)
+        views.NumDescriptors = views_each * static_cast<UINT>(detail::views_parts) + 2 * static_cast<UINT>(detail::copy_allocators);
         views.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         D3D12_DESCRIPTOR_HEAP_DESC targets{};
         targets.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
@@ -1541,6 +1734,16 @@ template <class Move> void memory_end(Shared::Memory& m, Move&& move) {
     move(m.written().Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     m.drawn();
 }
+// t8: the ground layer while a layer asked for it, else a view of nothing (zeros: none shown).
+void create_ground_view(Shared& s, D3D12_CPU_DESCRIPTOR_HANDLE view) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC ground_view{};
+    ground_view.Format = ground_format;
+    ground_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    ground_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    ground_view.Texture2D.MipLevels = 1;
+    const bool shown = ground_wanted.load() && s.ground_target && !s.ground_failed;
+    s.device->CreateShaderResourceView(shown ? s.ground_target.Get() : nullptr, &ground_view, view);
+}
 
 // The body pass's own parts, made once (the target and its depth again for another size). False when they cannot be
 // made: said once, and t5 stays empty; the rest of the world shader goes on.
@@ -1678,7 +1881,7 @@ void draw_body(Shared& s, ID3D12GraphicsCommandList* list, std::size_t at, UINT6
             alive = true;
             ready = ready || a.programs.find(sh.key)->second->state == Program::State::ready;
         }
-        if (body_wanted.load() && !alive && body_wanted.exchange(false)) xray::prepare("world shader", false);
+        if (body_wanted.load() && !alive && body_wanted.exchange(false)) follow_view(ground_wanted.load());
     }
     if (!ready || !body_wanted.load()) s.body_ms = 0;
     if ((!ready || !body_wanted.load()) && (s.body_cleared || !s.body_target)) return;
@@ -1794,6 +1997,168 @@ void draw_body(Shared& s, ID3D12GraphicsCommandList* list, std::size_t at, UINT6
     transition(list, s.body_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     transition(list, s.body_ray.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     s.body_cleared = !drawing;
+}
+
+// The ground layer's own parts, made once (the target and its depth again for another size). False when they cannot be
+// made: said once, and t7 stays empty; the rest of the world shader goes on.
+bool build_ground(Shared& s, UINT64 width, UINT height) {
+    if (s.ground_failed) return false;
+    const auto fail = [&](const char* why) {
+        s.ground_failed = true;
+        logging::printf(logging::Level::warning, logging::Channel::graphics, "World shader: no ground layer (t8): %s", why);
+        return false;
+    };
+    if (!s.ground_root) {
+        D3D12_DESCRIPTOR_RANGE range{};
+        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        range.NumDescriptors = 2; // t8 our depth copy, t9 our stencil copy
+        range.BaseShaderRegister = 8;
+        std::array<D3D12_ROOT_PARAMETER, 2> parameters{};
+        parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; // b1
+        parameters[0].Constants.ShaderRegister = 1;
+        parameters[0].Constants.Num32BitValues = ground_constants;
+        parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[1].DescriptorTable.NumDescriptorRanges = 1;
+        parameters[1].DescriptorTable.pDescriptorRanges = &range;
+        parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_SIGNATURE_DESC description{};
+        description.NumParameters = static_cast<UINT>(parameters.size());
+        description.pParameters = parameters.data();
+        ComPtr<ID3DBlob> blob, error;
+        if (FAILED(D3D12SerializeRootSignature(&description, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) || !blob ||
+            FAILED(s.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&s.ground_root))))
+            return fail("its root signature could not be made");
+    }
+    if (!s.ground_pipeline) {
+        const auto vertex = builtin(s, "vs_ground"), pixel = builtin(s, "ps_ground");
+        if (!vertex || !pixel) return false; // (still compiling, or said)
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC description{};
+        description.pRootSignature = s.ground_root.Get();
+        description.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
+        description.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
+        description.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        description.SampleMask = UINT_MAX;
+        description.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        description.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        description.RasterizerState.DepthClipEnable = TRUE;
+        // Reversed, as the game's: the nearer the bigger, cleared to 0.
+        description.DepthStencilState.DepthEnable = TRUE;
+        description.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        description.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
+        description.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        description.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        description.NumRenderTargets = 1;
+        description.RTVFormats[0] = ground_format;
+        description.SampleDesc.Count = 1;
+        if (FAILED(s.device->CreateGraphicsPipelineState(&description, IID_PPV_ARGS(&s.ground_pipeline)))) return fail("its pipeline was refused");
+    }
+    if (!s.ground_depth_view) {
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        heap.NumDescriptors = 1;
+        if (FAILED(s.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&s.ground_depth_view)))) return fail("no depth view heap");
+    }
+    if (!s.ground_target || s.ground_target->GetDesc().Width != width || s.ground_target->GetDesc().Height != height) {
+        retire(s, s.ground_target);
+        retire(s, s.ground_depth);
+        s.ground_target.Reset();
+        s.ground_depth.Reset();
+        D3D12_HEAP_PROPERTIES gpu{};
+        gpu.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width;
+        desc.Height = height;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.Format = ground_format;
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE nothing{};
+        nothing.Format = ground_format;
+        if (FAILED(s.device->CreateCommittedResource(&gpu, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &nothing,
+                                                     IID_PPV_ARGS(&s.ground_target))))
+            return fail("no target could be made");
+        desc.Format = DXGI_FORMAT_D32_FLOAT;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+        nothing.Format = DXGI_FORMAT_D32_FLOAT;
+        nothing.DepthStencil.Depth = 0.0f;
+        if (FAILED(s.device->CreateCommittedResource(&gpu, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, &nothing,
+                                                     IID_PPV_ARGS(&s.ground_depth))))
+            return fail("no depth could be made");
+        D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{};
+        depth_view.Format = DXGI_FORMAT_D32_FLOAT;
+        depth_view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+        s.device->CreateDepthStencilView(s.ground_depth.Get(), &depth_view, s.ground_depth_view->GetCPUDescriptorHandleForHeapStart());
+        s.ground_cleared = false;
+    }
+    return true;
+}
+
+// On our list, in snapshot_depth (this allocator's part `at`), after our depth and stencil copies are made: the ground layer
+// (t7) from them, seen with the camera this depth was drawn with (`seen`). Nothing asked for, or no camera matched to this
+// depth: the target cleared (once), so a shader sees none rather than another frame's.
+void draw_ground(Shared& s, ID3D12GraphicsCommandList* list, std::size_t at, UINT64 width, UINT height, const detail::DepthView& seen) {
+    const bool asked_for = ground_wanted.load() && wanted.load();
+    if (!asked_for && (s.ground_cleared || !s.ground_target)) return;
+    if (!build_ground(s, width, height)) return;
+    const float near_plane = seen.planes[0] > 0 ? seen.planes[0] : s.shown_near;
+    constexpr UINT step = static_cast<UINT>(ground_step);
+    const bool drawing = asked_for && seen.camera_known && near_plane > 0 && width >= 2 * step && height >= 2 * step;
+    if (!drawing && s.ground_cleared) return;
+    const UINT target_step = s.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    auto target = s.targets->GetCPUDescriptorHandleForHeapStart();
+    target.ptr += SIZE_T{target_step} * ground_target_slot;
+    D3D12_RENDER_TARGET_VIEW_DESC target_view{};
+    target_view.Format = ground_format;
+    target_view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    s.device->CreateRenderTargetView(s.ground_target.Get(), &target_view, target);
+    const auto depth = s.ground_depth_view->GetCPUDescriptorHandleForHeapStart();
+    transition(list, s.ground_target.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    constexpr float nothing[4]{};
+    list->ClearRenderTargetView(target, nothing, 0, nullptr);
+    if (drawing) {
+        list->ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
+        // This copy allocator's two views for it, after every list's own: our depth copy (t8) and our stencil copy (t9) of
+        // its own pass (not the world shader's t8).
+        const UINT view_step = s.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        const UINT first = views_each * static_cast<UINT>(detail::views_parts) + 2 * static_cast<UINT>(at);
+        auto view = s.views->GetCPUDescriptorHandleForHeapStart();
+        view.ptr += SIZE_T{view_step} * first;
+        D3D12_SHADER_RESOURCE_VIEW_DESC depth_view{};
+        depth_view.Format = depth_copy_format;
+        depth_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        depth_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        depth_view.Texture2D.MipLevels = 1;
+        s.device->CreateShaderResourceView(s.depth_copy.Get(), &depth_view, view);
+        view.ptr += view_step;
+        create_stencil_view(s, view);
+        const auto& m = seen.picture.camera; // right, up, back, eye: three a row
+        const UINT across = static_cast<UINT>((width + step - 1) / step) + 1;
+        const UINT down = (height + step - 1) / step + 1;
+        const std::array<float, ground_constants> constants{
+            m[0], m[1], m[2], seen.picture.focal,
+            m[3], m[4], m[5], static_cast<float>(width),
+            m[6], m[7], m[8], static_cast<float>(height),
+            m[9], m[10], m[11], near_plane,
+            ground_lift.load(), ground_facing.load(), static_cast<float>(step), static_cast<float>(across)};
+        list->SetGraphicsRootSignature(s.ground_root.Get());
+        list->SetPipelineState(s.ground_pipeline.Get());
+        list->SetGraphicsRoot32BitConstants(0, ground_constants, constants.data(), 0);
+        auto table = s.views->GetGPUDescriptorHandleForHeapStart();
+        table.ptr += UINT64{view_step} * first;
+        list->SetGraphicsRootDescriptorTable(1, table);
+        const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+        const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+        list->OMSetRenderTargets(1, &target, FALSE, &depth);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        list->DrawInstanced(2 * across, down - 1, 0, 0); // a strip a row (vs_ground)
+    }
+    transition(list, s.ground_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    s.ground_cleared = !drawing;
 }
 
 // The view format the game's stencil plane is read through (its stencil in .g), or UNKNOWN: a depth without one.
@@ -1926,6 +2291,9 @@ bool snapshot_depth(Shared& s, ID3D12CommandQueue* queue, ExecuteFn original, st
         s.device->CreateShaderResourceView(nullptr, &body_view, view);
         view.ptr += view_step; // the layers' t7: not read here
         create_memory_views(s, view, {});
+        view.ptr += view_step * static_cast<UINT>(most_layers); // t8: not read here
+        body_view.Format = ground_format;
+        s.device->CreateShaderResourceView(nullptr, &body_view, view);
     }
     D3D12_RENDER_TARGET_VIEW_DESC target_view{};
     target_view.Format = depth_copy_format;
@@ -1977,18 +2345,19 @@ bool snapshot_depth(Shared& s, ID3D12CommandQueue* queue, ExecuteFn original, st
         if (end > start) s.body_ms = static_cast<double>(end - start) * 1000.0 / static_cast<double>(s.timer_frequency);
     }
     s.body_timer_waiting[at] = false;
-    const bool timing = s.timer_heap && body_wanted.load();
+    const bool timing = s.timer_heap && view_wanted();
     if (timing) list->EndQuery(s.timer_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, body_stamp(at));
     // The renderer's view of this depth's own frame (the frame number its list recorded with the barrier), kept with the
     // copy once it is made (picture_camera.h). None kept for that frame: the guess, and reskate_view not known.
     detail::DepthView seen;
-    if (body_wanted.load()) {
+    if (view_wanted()) {
         xray::View own;
         if (xray::view_of_frame(depth_frame, own))
             seen = detail::view_for_depth(detail::RenderedView{own.camera, own.vertical_fov, own.near_plane, own.far_plane},
                                           static_cast<float>(d.Height));
     }
     draw_body(s, list, at, d.Width, d.Height, seen);
+    draw_ground(s, list, at, d.Width, d.Height, seen);
     if (timing) {
         list->EndQuery(s.timer_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, body_stamp(at) + 1);
         list->ResolveQueryData(s.timer_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, body_stamp(at), 2, s.timer_readback.Get(),
@@ -2050,7 +2419,7 @@ bool snapshot_scene_stencil(Shared& s, ID3D12CommandQueue* queue, ExecuteFn orig
                                                           body_ray_format};
     for (UINT i = 0; i < views_each; ++i, view.ptr += view_step) {
         if (i >= memory_views_first) {
-            null_view.Format = memory_format; // (the layers' t7)
+            null_view.Format = i == ground_view_at ? ground_format : memory_format; // (the layers' t7, the ground's t8)
             s.device->CreateShaderResourceView(nullptr, &null_view, view);
             continue;
         }
@@ -2268,7 +2637,7 @@ detail::PictureCamera picture_camera(Shared& s, const plugin_camera::Projector& 
     // tried at, and world-fixed things then swam as the camera turned. Trails, which must lie within a few centimetres of the
     // ground found, faded out while the camera panned and came back once it stopped (2026-12-03). Not the view at the draw,
     // nor the latest one as the depth is copied: either can be another frame's than the depth's (the review, 2026-12-04).
-    return body_wanted.load() ? detail::camera_for_picture(s.depth_view, guessed) : guessed;
+    return view_wanted() ? detail::camera_for_picture(s.depth_view, guessed) : guessed;
 }
 
 // The anchored layer the near distance is measured with: the first drawn whose anchor is set (set_anchor), else none
@@ -2584,6 +2953,11 @@ bool record_shader(Shared& s) {
     create_body_ray_view(s, view);
     view.ptr += view_step;
     create_memory_views(s, view, drawn.memory);
+    {
+        auto ground_view = view;
+        ground_view.ptr += SIZE_T{view_step} * most_layers;
+        create_ground_view(s, ground_view);
+    }
     // Last frame's camera counts only if the shader was drawn on the frame before this one.
     const bool have_last = s.last_drawn_frame + 1 == s.frame;
     // The target: the picture.
@@ -3081,6 +3455,11 @@ bool draw_inside(Shared& s, ID3D12GraphicsCommandList* list, ID3D12Resource* pic
     create_body_ray_view(s, view);
     view.ptr += view_step;
     create_memory_views(s, view, drawn.memory);
+    {
+        auto ground_view = view;
+        ground_view.ptr += SIZE_T{view_step} * most_layers;
+        create_ground_view(s, ground_view);
+    }
     // The target: the picture (the RTV heap's second slot).
     D3D12_RENDER_TARGET_VIEW_DESC target_view{};
     target_view.Format = s.colour_format;
@@ -3267,7 +3646,8 @@ static void compile(std::shared_ptr<Program> program, std::string name, std::sha
 }
 
 std::string set(std::string_view owner, std::string_view name, std::shared_ptr<const std::string> bytes, Kind kind,
-                const std::array<float, value_count>& values, bool heights, bool body, std::size_t data_most, int layer, bool memory) noexcept {
+                const std::array<float, value_count>& values, bool heights, bool body, std::size_t data_most, int layer, bool memory,
+                std::optional<Ground> ground) noexcept {
     try {
         shader_choices::load(); // the player's say, before the lock (it is given through set_choices)
         if (!bytes) return "it has no content";
@@ -3322,6 +3702,7 @@ std::string set(std::string_view owner, std::string_view name, std::shared_ptr<c
             sh->heights = heights;
             sh->body = body;
             sh->memory = memory;
+            sh->ground = ground;
             for (std::size_t i = 0; i < value_count; ++i) sh->values[i] = std::isfinite(values[i]) ? values[i] : 0.0f;
             settle(a); // (sh points elsewhere after this)
         }
@@ -3809,6 +4190,8 @@ void release() noexcept {
         s.stencil_copy.Reset();
         s.stencil_pipeline.Reset();
         s.body_target.Reset(), s.body_ray.Reset(), s.body_depth.Reset(), s.body_indices.Reset(), s.body_vertices.Reset();
+        s.ground_target.Reset(), s.ground_depth.Reset(), s.ground_depth_view.Reset(), s.ground_root.Reset(), s.ground_pipeline.Reset();
+        s.ground_failed = false, s.ground_cleared = false;
         s.body_depth_view.Reset();
         s.body_root.Reset();
         s.body_pipeline.Reset();

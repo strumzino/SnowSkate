@@ -55,6 +55,21 @@
 //       reskate_last_right.w is 1 (it was drawn last frame); read it where the pixel was then (reskate_last_*) to keep
 //       something from frame to frame, as a game's temporal anti-aliasing does. A shader that asks for it writes
 //       SV_Target1 at every pixel: one it leaves out is not defined next frame;
+//   t8  with `ground` (one for all the layers, raised as the first layer that asks for it wants): the world's upward
+//       surfaces raised by its lift, as a mesh over the depth, seen from the picture's
+//       camera with a depth of its own: at each pixel, where in the world the raised surface it shows is (xyz), and w 1 +
+//       the pixel of the depth it rose from (y * width + x), 0 where it shows none. The mesh has a vertex every
+//       ground_step pixels (each facing as its surface does a pixel either side), placed from the depth copy with the
+//       camera the depth was drawn with (the renderer's own, as
+//       for the body); a vertex on a skater (the stencil's bit 5) is not raised, and triangles across a jump in depth (an
+//       object's edge against what is behind it) are left out. A top edge whose top is not seen (a ledge or a wall seen
+//       from level with its top or from under it: a smooth face, not leaves, with something much further away or the
+//       sky just over it) is raised too, its top taken to be there: the face within a band under the edge rises by the
+//       whole lift, and where that shows in front of what is behind the edge, w is -(1 + the pixel it rose from), which
+//       is on the face, so a shader draws the layer on its top there. Nothing past 40 m along the view.
+//       Only where it is in front of the world, or within a
+//       centimetre or so of it. So a shader can draw a layer with real thickness: past a kerb's edge against the sky, over
+//       the foot of what stands behind it, its sides at an edge seen from the side;
 //   s0  linear filtering, clamped; s1 the nearest pixel, clamped.
 // Its input: SV_Position (pixels) and TEXCOORD0 (0..1 across, y down); its output one float4 at SV_Target0, which
 // replaces the pixel of the world's picture (alpha is not blended), and with `memory` one at SV_Target1 too (t7 next frame).
@@ -88,6 +103,15 @@ inline constexpr std::size_t data_pool_bytes = 512u * 1024u;
 // A layer's place: lower drawn first (under the others).
 inline constexpr int lowest_layer = screen_shader::lowest_layer, highest_layer = screen_shader::highest_layer;
 inline constexpr float body_reach = 0.08f; // metres the skeleton is grown by over its surface for t5 (bone to cloth)
+// Pixels between the ground mesh's vertices (t8). Each faces as its surface does a pixel either side, so the top of a box or
+// a kerb seen from a skater's height (a sliver a few pixels tall) still counts as facing up; at 2 the mesh cost too much.
+inline constexpr int ground_step = 4;
+// `ground`: the world's upward surfaces raised by `lift` metres (0.005 to 0.5), those whose direction's up part is at least
+// `facing` (0 to 1), for t8.
+struct Ground {
+    float lift{};
+    float facing{};
+};
 
 // In front of a plugin's HLSL source. A compiled shader declares the same itself (the bindings are what count).
 inline constexpr const char* prelude = R"hlsl(
@@ -123,6 +147,7 @@ Texture2D<uint> reskate_stencil : register(t4);
 Texture2D<float4> reskate_body : register(t5);
 Texture2D<float4> reskate_body_ray : register(t6);
 Texture2D<float4> reskate_memory : register(t7);
+Texture2D<float4> reskate_ground : register(t8);
 // reskate_body's w: 1 + the part of the body (Engine/Game/Skater/skater_body.h), 0 off the skater.
 static const float reskate_body_head = 2, reskate_body_left_hand = 4, reskate_body_right_hand = 8;
 // The game's mark in the stencil on every skater and every board: the player's, other players', one dropped on the
@@ -158,12 +183,13 @@ inline constexpr std::size_t value_count = screen_shader::value_count;
 // `body` whether the local skater's body coordinates are drawn for it (t5), `data_most` the room for its data (t2) in
 // bytes: whole float4s, most_data_bytes unless it asks for more, largest_data_bytes at most (data already set past a
 // smaller room is cut to it), `layer` its place among the plugins' world shaders on (lowest_layer..highest_layer),
-// `memory` whether what it writes through SV_Target1 is kept for it (t7).
+// `memory` whether what it writes through SV_Target1 is kept for it (t7), `ground` whether the raised surface is (t8).
 // Empty, or why it is not drawn (most_layers others are on, or their data leaves too little room for its; it did not
 // compile, the driver refused it, or it took too long on the GPU, which keeps the same file off for the rest of the run).
 std::string set(std::string_view owner, std::string_view name, std::shared_ptr<const std::string> bytes, Kind kind,
                 const std::array<float, value_count>& values, bool heights, bool body = false,
-                std::size_t data_most = most_data_bytes, int layer = 0, bool memory = false) noexcept;
+                std::size_t data_most = most_data_bytes, int layer = 0, bool memory = false,
+                std::optional<Ground> ground = std::nullopt) noexcept;
 void clear(std::string_view owner = {}) noexcept;
 // The world shaders on, in the order they are drawn.
 struct Layer {

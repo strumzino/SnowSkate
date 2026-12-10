@@ -853,6 +853,7 @@ struct FakeGame final : Game {
         if (s->memory) calls.push_back(std::format("world memory {} {}", plugin, s->file));
         if (s->data_most != dingosdk::screen_shader::world_data_most_bytes) calls.push_back(std::format("world room {} {}", plugin, s->data_most));
         if (s->layer != 0) calls.push_back(std::format("world layer {} {}", plugin, s->layer));
+        if (s->ground) calls.push_back(std::format("world ground {} {} {:.3f} {:.2f}", plugin, s->file, (*s->ground)[0], (*s->ground)[1]));
         return {};
     }
     // The shaders on, as the overlay lists them: one whose cost is known, one still compiling.
@@ -7802,6 +7803,17 @@ void plugins_run_a_world_shader() {
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {heights = "yes"}), "heights is true or false")
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {body = true}), "the body needs skater.read")
         assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {values = {"a"}}), "values are numbers")
+        local options = reskate.world.shader_options()
+        assert(options.values and options.heights and options.body and options.ground, "the options it takes")
+        assert(options.paint == nil, "and none it does not")
+        assert(reskate.world.shader("shaders/tint.hlsl", {ground = {lift = 0.05, facing = 0.8}}))
+        assert(reskate.world.shader("shaders/tint.dxil", {ground = {lift = 0.1}}))
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = true}), "ground is a table")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {}}), "ground has a lift")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.001}}), "a lift of at least 5 mm")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 2}}), "a lift of at most 0.5 m")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.05, facing = 1.5}}), "facing is 0 to 1")
+        assert(not pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.05, facing = "up"}}), "facing is a number")
         assert(not pcall(reskate.world.shader, "shaders/vertex.dxil"), "a pixel shader")
         assert(not pcall(reskate.world.shader_anchor, "here"), "an anchor is a position")
         -- Its layer among the plugins' on at once: a whole number from -1000 to 1000.
@@ -7835,6 +7847,11 @@ void plugins_run_a_world_shader() {
           "Parts and room that are not right never reach the game");
     check(game.called("world anchor world 1.0 2.0 3.0") && game.called("world anchor world none"), "Its anchor, and none");
     check(game.called("world world none"), "nil ends it");
+    check(game.called("world ground world shaders/tint.hlsl 0.050 0.80") && game.called("world ground world shaders/tint.dxil 0.100 0.70"),
+          "The ground reaches the game with its lift and facing, 0.7 when left out\n" + environment.all());
+    check(!game.called("world ground world shaders/tint.hlsl 0.001") && !game.called("world ground world shaders/tint.hlsl 2.000") &&
+              !game.called("world ground world shaders/tint.hlsl 0.050 1.50"),
+          "A ground out of bounds never reaches the game");
     check(!game.called("world data world 20") && !game.called("shaders/vertex.dxil"), "Data and files that are not right never reach the game");
     check(game.called("world layer world 3") && game.called("world layer world 1000"), "Its layer reaches the game\n" + environment.all());
     check(!game.called("world layer world -1001"), "Layers that are not right never reach the game");
@@ -7844,9 +7861,13 @@ void plugins_run_a_world_shader() {
         reskate.log("world " .. tostring(pcall(reskate.world.shader, "shaders/tint.hlsl")) .. " " .. tostring(pcall(reskate.world.shader_data, nil)) .. " " ..
             tostring(pcall(reskate.world.shader_anchor, nil)) .. " " .. tostring(pcall(reskate.world.shader_cost)) .. " " ..
             tostring(pcall(reskate.world.shader_clock)) .. " " .. tostring(pcall(reskate.world.shaders)))
+        reskate.log("ground " .. tostring(pcall(reskate.world.shader, "shaders/tint.hlsl", {ground = {lift = 0.05}})))
+        reskate.log("options " .. tostring(pcall(reskate.world.shader_options)))
     )"}})});
     ticks(host, environment, 1);
     check(environment.logged("[sneaky] world false false false false false false"), "world.shader is needed\n" + environment.all());
+    check(environment.logged("[sneaky] ground false") && !game.called("world ground sneaky"), "The ground needs world.shader too\n" + environment.all());
+    check(environment.logged("[sneaky] options false"), "So does asking which options it takes\n" + environment.all());
     check(!game.called("world sneaky") && !game.called("world memory sneaky") && !game.called("world data sneaky") && !game.called("world anchor sneaky"),
           "Nothing of a plugin without it reaches the game");
     check(std::count(game.calls.begin(), game.calls.end(), std::string("world shaders")) == listed, "Nor does it see the world shaders on");

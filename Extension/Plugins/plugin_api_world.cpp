@@ -4175,14 +4175,18 @@ struct WorldApi {
         shader.kind = file.kind;
         return result(L, game_of(plugin).screen_shader(plugin.id(), std::move(shader)));
     }
-    // world.shader(file, {values = {...}, heights = bool, body = bool, data_most = bytes, layer = n, memory = bool}): the plugin's own
+    // world.shader(file, {values = {...}, heights = bool, body = bool, data_most = bytes, layer = n, memory = bool,
+    // ground = {lift = m, facing = 0..1}}): the plugin's own
     // pixel shader in the game's lit picture of the world, before its UI (Extension/UI/Overlay/world_shader.h says what it
     // is given), on until nil. Up to four plugins' at once, each drawn over the picture the one before it left: `layer`
     // its place among them (lower first; -1000 to 1000, 0 unless asked; of the same layer, the one turned on first).
     // `heights`: the ground heights round the camera are measured for it (t3). `body`: the local skater's body coordinates
     // are drawn for it (t5; needs "skater.read"). `data_most`: the room for its data (world.shader_data), whole float4s,
     // 64 KB unless asked, 256 KB at most (512 KB is shared by all those on). `memory`: what it writes through SV_Target1 is
-    // kept and given back to it next frame (t7), its own. True, or false and why it is not drawn; a file
+    // kept and given back to it next frame (t7), its own. `ground`: the world's upward surfaces raised by `lift` metres
+    // (0.005 to 0.5), those facing up at least `facing` (0 to 1, 0.7 if left out), as a mesh over the depth, and what it
+    // shows at each pixel given to it (t8): a layer with real thickness (snow, sand); one for all the layers, raised as the
+    // first that asks wants. True, or false and why it is not drawn; a file
     // that is not a shader at all, or options that are not as said, are an error.
     static int world_shader_set(lua_State* L) {
         auto& plugin = plugin_of(L);
@@ -4225,6 +4229,25 @@ struct WorldApi {
             lua_getfield(L, 2, "memory");
             if (!lua_isnil(L, -1) && lua_type(L, -1) != LUA_TBOOLEAN) luaL_error(L, "a world shader's memory is true or false");
             shader.memory = lua_toboolean(L, -1) != 0;
+            lua_pop(L, 1);
+            lua_getfield(L, 2, "ground");
+            if (!lua_isnil(L, -1)) {
+                if (!lua_istable(L, -1)) luaL_error(L, "a world shader's ground is a table: {lift = metres, facing = 0 to 1}");
+                lua_getfield(L, -1, "lift");
+                if (!lua_isnumber(L, -1)) luaL_error(L, "a world shader's ground has a lift: metres, 0.005 to 0.5");
+                const double lift = lua_tonumber(L, -1);
+                lua_pop(L, 1);
+                if (!(lift >= 0.005 && lift <= 0.5)) luaL_error(L, "a world shader's ground lift is 0.005 to 0.5 metres");
+                lua_getfield(L, -1, "facing");
+                double facing = 0.7;
+                if (!lua_isnil(L, -1)) {
+                    if (!lua_isnumber(L, -1)) luaL_error(L, "a world shader's ground facing is a number, 0 to 1");
+                    facing = lua_tonumber(L, -1);
+                }
+                lua_pop(L, 1);
+                if (!(facing >= 0.0 && facing <= 1.0)) luaL_error(L, "a world shader's ground facing is 0 to 1");
+                shader.ground = std::array<float, 2>{static_cast<float>(lift), static_cast<float>(facing)};
+            }
             lua_pop(L, 1);
         }
         const auto& file = shader_file(L, plugin, path, "world shader");
@@ -4276,6 +4299,21 @@ struct WorldApi {
     // world.shader_cost(): the plugin's world shader's average time a frame on the GPU (ms), or nil until known.
     // world.shader_clock(): the world shader's clock (its reskate_clock.x), seconds from 0 again every 1000, to stamp
     // the plugin's data with (when a mark was made) for its shader to work out how long ago, frame by frame.
+    // world.shader_options(): which of world.shader's options this ReSkate takes, each name true ({values = true, heights =
+    // true, body = true, data_most = true, layer = true, memory = true, ground = true}). A plugin whose shader reads what an
+    // option gives (t8 for ground) picks the shader built for it only where the option is taken: elsewhere the driver
+    // refuses a shader that reads a binding it is not given, and nothing is drawn. (A ReSkate without this has none of the
+    // options added with it: ground.)
+    static int world_shader_options(lua_State* L) {
+        auto& plugin = plugin_of(L);
+        need(L, plugin, "world.shader", "reskate.world.shader_options");
+        lua_createtable(L, 0, 7);
+        for (const char* option : {"values", "heights", "body", "data_most", "layer", "memory", "ground"}) {
+            lua_pushboolean(L, 1);
+            lua_setfield(L, -2, option);
+        }
+        return 1;
+    }
     static int world_shader_clock(lua_State* L) {
         auto& plugin = plugin_of(L);
         need(L, plugin, "world.shader", "reskate.world.shader_clock");
@@ -4492,7 +4530,8 @@ void WorldApi::install(Plugin& plugin, lua_State* L) {
                                   {"bounds", entities_bounds}});
     add_functions(L, "world", {{"set_time", set_time}, {"time", time_now}, {"set_control", set_control}, {"set_park", set_park}, {"controls", controls},
                                {"controls_text", controls_text}, {"set_atmosphere", set_atmosphere}, {"pick", world_pick}, {"probe", world_probe}, {"trace", world_trace}, {"map", world_map},
-                               {"shader", world_shader_set}, {"shaders", world_shaders}, {"shader_data", world_shader_data}, {"shader_anchor", world_shader_anchor},
+                               {"shader", world_shader_set}, {"shaders", world_shaders}, {"shader_options", world_shader_options}, {"shader_data", world_shader_data},
+                               {"shader_anchor", world_shader_anchor},
                                {"shader_cost", world_shader_cost}, {"shader_clock", world_shader_clock}});
     add_functions(L, "travel", {{"locations", locations}, {"levels", levels}, {"go", go}, {"load", load}});
     add_functions(L, "ai", {{"spawn", ai_spawn}, {"clear", ai_clear}, {"count", ai_count}});
