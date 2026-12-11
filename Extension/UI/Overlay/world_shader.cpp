@@ -607,15 +607,14 @@ std::string name_of(const Asked& a, std::uint64_t tag) {
     return sh != a.shaders.end() ? sh->name : std::string("(an earlier one)");
 }
 // One frame's time on the GPU of the layer with budget `tag` (with its share of the body pass's), drawn on our list
-// (record_shader) or inside a game's (draw_inside), against its budget: over world_budget_ms on average over
-// world_budget_frames frames, or world_long_frames frames over world_frame_most_ms in one stretch, and it is refused (the
-// other layers go on, those with the same program too). The sums are the layer's for the run: one turned off and on again
-// is still averaged. Under asked()'s lock.
+// (record_shader) or inside a game's (draw_inside). A single over-budget average can come from a scene change, so
+// the per-layer average must stay over budget for two consecutive windows. Long frames are checked separately.
+// The sums are the layer's for the run. Under asked()'s lock.
 void count_gpu_time(Asked& a, std::uint64_t tag, double ms) {
     auto* budget = a.budgets.find(tag);
     if (!budget) return;
     // Give plugins an estimate early enough to reduce their work before the watchdog's full window.
-    const auto verdict = budget->add(ms, world_budget_frames, world_budget_ms, world_frame_most_ms, world_long_frames, 24);
+    const auto verdict = budget->add(ms, world_budget_frames, world_budget_ms, world_frame_most_ms, world_long_frames, 24, world_budget_windows);
     if (verdict.too_long)
         refuse_heavy(*budget, name_of(a, tag), std::format("{} frames of it in {} took over {:.0f} ms on the GPU (the last {:.1f})",
                                                            world_long_frames, world_budget_frames, world_frame_most_ms, ms));
@@ -623,7 +622,9 @@ void count_gpu_time(Asked& a, std::uint64_t tag, double ms) {
     for (auto& one : a.shaders)
         if (one.budget == tag) one.cost_ms = verdict.average;
     if (verdict.over)
-        refuse_heavy(*budget, name_of(a, tag), std::format("it took {:.2f} ms a frame on the GPU (at most {:.1f})", *verdict.average, world_budget_ms));
+        refuse_heavy(*budget, name_of(a, tag),
+                     std::format("it took {:.2f} ms a frame on the GPU (at most {:.1f}) after {} consecutive over-budget windows",
+                                 *verdict.average, world_budget_ms, world_budget_windows));
 }
 // A list's layers' times, read back once it has run (its timestamps from `first`), each against its budget with its share
 // of the body pass's last time (the layers that asked for the body share it). Under asked()'s lock.

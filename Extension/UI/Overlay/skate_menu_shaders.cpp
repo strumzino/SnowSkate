@@ -283,10 +283,11 @@ void shaders_card(SkateMenu& menu) {
     // The GPU budgets are the player's to drop, as the plugins' own limits are (PLUGINS > LIMITS).
     {
         static const std::string hint = std::format(
-            "On, a shader too slow on the GPU is turned off until the game restarts: over {:g} ms a frame for a world shader or "
-            "{:g} ms for a screen shader, or the costliest when all of one kind together take over {:g} ms (world) or {:g} ms "
+            "On, a shader too slow on the GPU is turned off until the game restarts: over {:g} ms a frame for {} consecutive "
+            "timing windows for a world shader, over {:g} ms for a screen shader, or the costliest when all of one kind together take over {:g} ms (world) or {:g} ms "
             "(screen).\n\nOff, none is stopped for being slow, and any already stopped come back. The game may run slower.",
-            world_shader::world_budget_ms, screen_shader::shader_budget_ms, world_shader::world_together_ms, screen_shader::screen_together_ms);
+            world_shader::world_budget_ms, world_shader::world_budget_windows, screen_shader::shader_budget_ms,
+            world_shader::world_together_ms, screen_shader::screen_together_ms);
         bool stop = shader_choices::stop_heavy();
         if (toggle_row(menu, "Stop heavy shaders", hint.c_str(), stop)) shader_choices::set_stop_heavy(stop);
     }
