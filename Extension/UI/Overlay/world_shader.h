@@ -65,7 +65,8 @@
 // made once.
 //
 // It runs on the GPU in the game's frame, so it is watched there: each frame each layer is timed, and one that takes more
-// than world_budget_ms a frame on average (or world_long_frames frames over world_frame_most_ms in one stretch: one alone
+// than world_budget_ms a frame on average for world_budget_windows consecutive windows (or world_long_frames frames over
+// world_frame_most_ms in one window: one alone
 // can be the game's window left and come back to) is turned off for the rest of the run, as is one that does not
 // compile or that the driver refuses; the others go on. All the layers together have a budget too (world_together_ms):
 // when they take more than that a frame on average, the one that took the most is turned off. Each plugin's layer is
@@ -77,6 +78,7 @@ namespace dingosdk::world_shader {
 inline constexpr double world_budget_ms = 12.0;     // on average, over world_budget_frames frames
 inline constexpr double world_together_ms = 16.0;   // all the layers together, likewise
 inline constexpr unsigned world_budget_frames = 120;
+inline constexpr unsigned world_budget_windows = 2;
 inline constexpr double world_frame_most_ms = 100.0; // a long frame: left out of the average, and counted
 inline constexpr unsigned world_long_frames = 3;     // long frames in one stretch of world_budget_frames that turn it off
 // The plugin's data: 4096 float4s, unless it asks for more room (set's data_most), up to 16384.

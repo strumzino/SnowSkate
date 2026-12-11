@@ -109,6 +109,22 @@ int main() {
         }
     }
     {
+        Budget budget;
+        const auto window = [&](double ms) {
+            for (int frame = 1; frame < 120; ++frame)
+                expect(!budget.add(ms, 120, 12.0, 100.0, 3, 24, 2).over, "wait for a complete window");
+            return budget.add(ms, 120, 12.0, 100.0, 3, 24, 2).over;
+        };
+        expect(!window(14.81), "a single slow world shader window leaves the layer on");
+        expect(!window(7.86), "a healthy window resets the streak");
+        expect(!window(12.78) && window(12.78), "sustained slow windows exceed the world shader budget");
+        budget.restart();
+        expect(!window(14.81), "restarting the budget forgets previous slow windows");
+        expect(!budget.add(101, 120, 12.0, 100.0, 3, 24, 2).too_long, "one long frame is tolerated");
+        expect(!budget.add(101, 120, 12.0, 100.0, 3, 24, 2).too_long, "two long frames are tolerated");
+        expect(budget.add(101, 120, 12.0, 100.0, 3, 24, 2).too_long, "severe frame times still trip the safeguard immediately");
+    }
+    {
         // Two plugins shipping the same file (one program, 7) are two layers: each timed and turned off as its own. With a
         // third at 2.7 ms, 6.3 ms together is over the screen shaders' 6: only the third goes (the review, 2026-12-08).
         Budgets budgets;
