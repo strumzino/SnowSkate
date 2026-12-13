@@ -31,9 +31,11 @@ struct PlayClock {
             }
             if (menu) menu_seen = true;
             if (!playing) paused = false;
+            // A level load can block ticks until play returns. Check the elapsed
+            // time on that first tick even if the last one was still in grace.
+            started.reset();
             // Weather changes can briefly report the level unavailable while it is still drawn.
             if (on && now - *stopped < (menu ? 250u : interruption_ms)) return true;
-            started.reset();
             on = false;
             return false;
         }
