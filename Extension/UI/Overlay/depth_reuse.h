@@ -129,20 +129,20 @@ struct DepthTracking {
 // change until a successful Reset, which we follow even with all shaders off.
 template <class Texture>
 struct DepthRecording {
-    void reset(bool succeeded, DepthTracking tracking) {
+    void reset(bool succeeded, DepthTracking stamp) {
         if (!succeeded) return;
         note.entries.clear();
         note.unnamed = note.incomplete = false;
-        observed = tracking;
+        observed = stamp;
         submitted = false;
     }
-    DepthNote<Texture>* history(DepthTracking tracking) {
-        return observed.generation && observed == tracking ? &note : nullptr;
+    DepthNote<Texture>* history(DepthTracking stamp) {
+        return observed.generation && observed == stamp ? &note : nullptr;
     }
-    const DepthNote<Texture>* at_submission(DepthTracking tracking) {
-        if (!observed.generation || observed.generation != tracking.generation) return nullptr;
+    const DepthNote<Texture>* at_submission(DepthTracking stamp) {
+        if (!observed.generation || observed.generation != stamp.generation) return nullptr;
         // A first submission after a gap can't vouch for an open recording.
-        if (!submitted && observed.interval != tracking.interval) return nullptr;
+        if (!submitted && observed.interval != stamp.interval) return nullptr;
         submitted = true;
         return &note;
     }
