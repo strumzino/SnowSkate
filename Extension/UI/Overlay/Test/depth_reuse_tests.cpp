@@ -231,6 +231,76 @@ int main() {
         submit({&read, &empty}, true, "a fully observed recording restores copying");
     }
     {
+        // The swapchain is rebuilt on the same device. The game reuses its
+        // closed lists alongside a fresh finish for the replacement depth.
+        using Id = std::uint64_t;
+        using Recording = d::DepthRecording<Id>;
+        d::DepthTracker tracker;
+        tracker.attach_device(1);
+        tracker.set_wanted(true);
+        Recording empty, write, alias, read, open;
+        Id original = 2, replacement = 3, colour = 4;
+        const auto finish = [&](Id texture) {
+            const auto stamp = tracker.snapshot();
+            read.reset(true, stamp);
+            read.history(stamp)->transition(texture, 1, ~0u, readable, false);
+        };
+        const auto submit = [&](Id texture, Recording& other, bool ready, const char* what) {
+            const auto stamp = tracker.snapshot();
+            d::DepthBatch batch;
+            batch.add(read.at_submission(stamp), texture);
+            batch.add(other.at_submission(stamp), texture);
+            expect(batch.depth_ready() == ready && batch.stencil_ready() == ready, what);
+        };
+        const auto before = tracker.snapshot();
+        empty.reset(true, before);
+        write.reset(true, before);
+        write.history(before)->transition(original, 1, ~0u, written, false);
+        alias.reset(true, before);
+        alias.history(before)->aliased(&original, &colour, [](Id*) { return true; }, [](Id* id) { return *id; });
+        finish(original);
+        submit(original, empty, true, "the original depth can be copied");
+        submit(original, write, false, "the original trailing write is observed");
+        submit(original, alias, false, "the original trailing alias is observed");
+
+        tracker.attach_device(1);
+        expect(tracker.snapshot() == before, "a same-device resize keeps the tracking interval");
+        for (int frame = 0; frame < 600; ++frame) {
+            finish(replacement);
+            submit(replacement, empty, true, "the reused empty list allows both copies after resize");
+        }
+        submit(replacement, write, true, "a known write to a different texture leaves the replacement readable");
+        submit(replacement, alias, true, "a known alias of a different texture leaves the replacement readable");
+        finish(original);
+        submit(original, write, false, "a trailing write to a surviving texture still blocks copying");
+        submit(original, alias, false, "a trailing alias of a surviving texture still blocks copying");
+        submit(original, empty, true, "the surviving texture can still be copied without the write or alias");
+
+        open.reset(true, tracker.snapshot());
+        tracker.set_wanted(false);
+        tracker.attach_device(1);
+        tracker.set_wanted(true);
+        finish(replacement);
+        submit(replacement, open, false, "a resize cannot repair an open recording across a gap");
+        submit(replacement, empty, true, "the previously submitted list survives both resize and toggle");
+
+        tracker.invalidate(); // device removed or private-data lookup failed
+        tracker.attach_device(1);
+        finish(replacement);
+        submit(replacement, empty, false, "reattaching the same device cannot undo lost history");
+        empty.reset(true, tracker.snapshot());
+        submit(replacement, empty, true, "Reset restores the recording after a tracking failure");
+        for (Id device : {2u, 0u, 0u}) {
+            tracker.attach_device(device);
+            finish(replacement);
+            submit(replacement, empty, false, "a different or unidentified device invalidates even a closed list");
+            empty.reset(false, tracker.snapshot());
+            submit(replacement, empty, false, "failed Reset leaves the list unknown");
+            empty.reset(true, tracker.snapshot());
+            submit(replacement, empty, true, "successful Reset restores copying on the new device");
+        }
+    }
+    {
         // The last shader goes off after a finish. The tap misses a write or
         // alias. The shader can come back between taking the snapshot and
         // consulting the recording, with no gap as a control.
@@ -298,24 +368,44 @@ int main() {
         }
     }
     {
-        using Texture = std::shared_ptr<int>;
-        std::weak_ptr<int> held;
-        {
-            d::DepthRecording<Texture> list;
-            const d::DepthTracking tracking{1, 0};
-            list.reset(true, tracking);
-            auto texture = std::make_shared<int>(1);
-            held = texture;
-            list.history(tracking)->transition(texture, 1, 0, readable, false);
-            texture.reset();
-            expect(!held.expired(), "the recording keeps the texture identity alive");
-            list.reset(true, tracking);
-            expect(held.expired(), "replacing the recording releases its textures");
-            texture = std::make_shared<int>(2);
-            held = texture;
-            list.history(tracking)->transition(texture, 1, 0, readable, false);
-        }
-        expect(held.expired(), "destroying the list releases its barrier history");
+        using Id = std::uint64_t;
+        d::DepthRecording<Id> list;
+        d::SceneStencilChoice<Id> choice;
+        const d::DepthTracking tracking{1, 1};
+        list.reset(true, tracking);
+        auto texture = std::make_shared<Id>(1);
+        std::weak_ptr<Id> held = texture;
+        auto* note = list.history(tracking);
+        note->transition(*texture, 1, ~0u, readable, false);
+        for (unsigned frame = 1; frame <= 120; ++frame)
+            choice.choose(0, *texture, frame, false, 1920, 1080);
+        choice.rest();
+        texture.reset();
+        expect(held.expired(), "a confirmed scene and a pooled list do not keep a texture alive");
+        const auto* history = list.at_submission(tracking);
+        expect(history && history->find(1) && !history->find(2), "a new texture cannot inherit an old read");
+        for (unsigned frame = 121; frame <= 123; ++frame)
+            expect(choice.choose(0, 2, frame, false, 1920, 1080) == d::SceneDecision::keep,
+                   "a replacement after rest needs full confirmation");
+
+        const auto layout = [](Id*) { return true; };
+        const auto identity = [](Id* resource) { return *resource; };
+        Id a = 1, b = 2;
+        list.reset(true, tracking);
+        note = list.history(tracking);
+        note->aliased(&a, &b, layout, identity);
+        expect(note->find(a) && note->find(b), "both alias endpoints use the same identities as transitions");
+        b = 0;
+        note->aliased(&a, &b, layout, identity);
+        expect(note->incomplete, "an unknown alias identity makes the recording incomplete");
+        list.reset(true, tracking);
+        note = list.history(tracking);
+        note->transition(a, 1, ~0u, readable, false);
+        note->transition(0, 1, ~0u, written, false);
+        d::DepthBatch batch;
+        batch.add(list.at_submission(tracking), a);
+        expect(batch.incomplete && !batch.depth_ready() && !batch.stencil_ready(),
+               "a failed identity lookup cannot hide a later write");
     }
     {
         d::DepthSubmissions queue;
