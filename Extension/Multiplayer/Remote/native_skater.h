@@ -17,7 +17,7 @@ struct NativeAnimationStats {
 NativeFrame capture_local(std::uintptr_t base, std::uintptr_t client, bool capture_pose);
 NativeFrame capture_local(std::uintptr_t base, std::uintptr_t client);
 bool show_remote(std::uintptr_t base, std::uintptr_t client, const NativeFrame &, const Pose &,
-                 std::string &detail);
+                 std::string &detail, std::uint64_t player = 0);
 void remove_remote(std::uintptr_t base) noexcept;
 // `player` is whose outfit it is, for the items plugins hide on some players and for the seed of a
 // plugin's random stand-ins.

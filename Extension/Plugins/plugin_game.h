@@ -1,5 +1,6 @@
 #pragma once
 #include "plugin_ui_values.h"
+#include "Extension/UI/Overlay/board_models.h"
 #include "plugin_effects.h"
 #include "plugin_wave.h"
 #include "Engine/Game/Input/input_lease.h"
@@ -1238,6 +1239,10 @@ public:
     virtual void board_clear(std::string_view /*plugin*/, int /*bone, -1: all*/) {}
     // A size held on a bone of the local board over its animation (board_pose.h scale); none: it ends.
     virtual std::string board_scale(std::string_view /*plugin*/, int /*bone*/, std::optional<Vec3>) { return unavailable; }
+    virtual std::string board_model(std::string_view /*owner*/, std::uint64_t /*player*/, const std::optional<board_models::Style>&) {
+        return unavailable;
+    }
+    virtual void board_player_left(std::uint64_t) {}
     virtual void board_park(std::string_view /*plugin*/, std::vector<int>) {}
     virtual std::string board_toss(std::string_view /*plugin*/, std::vector<int>, const Vec3&, const Vec3&, float) { return unavailable; }
     // How every board is fitted (board_pose.h fit); none: the plugin's fit ends.

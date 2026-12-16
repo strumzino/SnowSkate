@@ -834,6 +834,17 @@ public:
     std::string board_hide(std::string_view plugin, int bone, bool everyone) override { return board_pose::hide(plugin, bone, everyone); }
     void board_clear(std::string_view plugin, int bone) override { board_pose::clear(plugin, bone); }
     std::string board_scale(std::string_view plugin, int bone, std::optional<Vec3> size) override { return board_pose::scale(plugin, bone, size); }
+    std::string board_model(std::string_view plugin, std::uint64_t player, const std::optional<board_models::Style>& style) override {
+        const auto was = board_models::drawing();
+        auto why = board_models::set(plugin, player, style);
+        if (was != board_models::drawing()) world_shader::boards_changed();
+        return why;
+    }
+    void board_player_left(std::uint64_t player) override {
+        const auto was = board_models::drawing();
+        board_models::leave(player);
+        if (was != board_models::drawing()) world_shader::boards_changed();
+    }
     void board_park(std::string_view plugin, std::vector<int> bones) override { board_pose::park(plugin, std::move(bones)); }
     std::string board_toss(std::string_view plugin, std::vector<int> bones, const Vec3& velocity, const Vec3& spin, float ground) override {
         return board_pose::toss(plugin, std::move(bones), velocity, spin, ground);
@@ -2702,6 +2713,9 @@ public:
         item_browser::release_owner(plugin);
         (void)outfit_overlay::set_layers(std::string(plugin), {});
         multiplayer::stand_ins::clear(plugin);
+        const auto drew_boards = board_models::drawing();
+        board_models::release(plugin);
+        if (drew_boards != board_models::drawing()) world_shader::boards_changed();
         board_pose::clear(plugin);
         board_pose::park(plugin, {});
         (void)board_pose::fit(plugin, std::nullopt);

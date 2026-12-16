@@ -200,6 +200,8 @@ double clock_seconds() noexcept;
 // The owner's shader's average time a frame on the GPU over its last frames (milliseconds), once known.
 std::optional<double> cost_ms(std::string_view owner) noexcept;
 bool on() noexcept;
+// Client thread, when the first board needs a world pass or the last one leaves.
+void boards_changed() noexcept;
 // The highest collision surface straight down at (x, z) between the heights `top` and `bottom`, or nothing.
 using GroundTop = std::optional<float> (*)(float x, float z, float top, float bottom);
 // Client thread, every tick: while a world shader asks for the ground heights, some cells round the camera are measured.

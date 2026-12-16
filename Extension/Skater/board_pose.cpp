@@ -1,5 +1,9 @@
 #include "board_pose.h"
+#include "Extension/UI/Overlay/board_models.h"
+#include "Extension/Skater/xray.h"
 #include "Engine/Core/Hooks/hooks.h"
+#include "Engine/Game/Build/addresses.h"
+#include "Engine/Game/Build/20260929/native_skater.h"
 #include "Engine/Core/Log/logging.h"
 #include "Extension/AnimationStudio/anim_core.h"
 #include "Extension/AnimationStudio/pose_math.h"
@@ -17,6 +21,7 @@
 
 namespace dingosdk::board_pose {
 namespace {
+namespace native = addr::native_skater;
 using anim_studio::conjugate;
 using anim_studio::multiply;
 using anim_studio::normalised;
@@ -351,7 +356,7 @@ void tick(std::uintptr_t base, std::uintptr_t component) noexcept {
     // happened to run (2026-10-30, logged in game). So it is installed here, once a plugin uses
     // reskate.board and there is a skater.
     static bool hooked{};
-    if (!hooked && base && component && used.load(std::memory_order_acquire)) {
+    if (!hooked && base && component && (used.load(std::memory_order_acquire) || board_models::active())) {
         hooked = true;
         std::string detail;
         bool installed{};
@@ -365,11 +370,11 @@ void tick(std::uintptr_t base, std::uintptr_t component) noexcept {
 }
 
 void on_render_pose(std::uintptr_t animation_interface) noexcept {
-    if (animation_interface <= 0xc0) return;
+    if (animation_interface <= native::render_animation_interface_offset) return;
     const auto error = GetLastError();
     try {
         const auto base = base_now.load(std::memory_order_acquire);
-        const auto holder = animation_interface - 0xc0;
+        const auto holder = animation_interface - native::render_animation_interface_offset;
         const bool local = holder == holder_now.load(std::memory_order_acquire) && holder;
         const bool fitting = fitted.load(std::memory_order_acquire);
         if (!local && !fitting && !any.load(std::memory_order_acquire)) {
@@ -481,5 +486,102 @@ void on_render_pose(std::uintptr_t animation_interface) noexcept {
     } catch (...) {
     }
     SetLastError(error);
+}
+
+namespace {
+// These writes belong to this submission alone. In particular, capture_local
+// must still see the original rig when the session next samples it.
+struct Restore {
+    std::uintptr_t buffer{};
+    std::array<Lane, bones> before{};
+    unsigned changed{};
+};
+// The game can skip submission. Never hold a modified rig between callbacks.
+struct Submission {
+    std::uintptr_t animation{}, data{};
+    std::uint64_t player{};
+};
+thread_local Submission pending;
+
+Vec3 xyz(const std::array<float, 4>& v) { return {v[0], v[1], v[2]}; }
+viewmodel::Affine transform(const Lane& lane) {
+    const auto q = normalised(lane.rotation);
+    const auto x = rotate(q, {lane.scale[0], 0, 0});
+    const auto y = rotate(q, {0, lane.scale[1], 0});
+    const auto z = rotate(q, {0, 0, lane.scale[2]});
+    return {x[0], y[0], z[0], lane.position[0], x[1], y[1], z[1], lane.position[1], x[2], y[2], z[2], lane.position[2]};
+}
+void select_parts(const Submission& board, Restore& restore) {
+    const auto holder = board.animation - native::render_animation_interface_offset;
+    if (!board.player && holder != holder_now.load(std::memory_order_acquire)) return;
+    const auto buffer = board_buffer(base_now.load(std::memory_order_acquire), holder);
+    auto& lanes = restore.before;
+    // Match the actual published rig, as for apply_render_pose. Skip a
+    // submission that now points at a different board or animation buffer.
+    if (!buffer || read_value<std::uintptr_t>(board.data + native::render_pose_buffer_offset) != buffer || !peek(buffer, lanes.data(), sizeof(lanes))) return;
+    // Reference, place, mount, deck (as in skater_animation). Include a
+    // plugin's mount, lowering and non-uniform sizing from this exact draw.
+    auto deck = transform(lanes[0]);
+    for (int b = 1; b <= 3; ++b) deck = viewmodel::multiply(deck, transform(lanes[b]));
+    if (!std::all_of(deck.begin(), deck.end(), [](float v) { return std::isfinite(v); })) return;
+    const auto visible = board_models::pose(board.player, deck, xray::view_frame(), GetTickCount64());
+    restore.buffer = buffer;
+    const auto move = [&](int b, const Vec3& delta) {
+        if (store(bone_at(buffer, b), lanes[b].rotation, add(xyz(lanes[b].position), delta))) restore.changed |= 1u << b;
+    };
+    constexpr Vec3 away{0, -2000, 0};
+    if (!visible.deck) move(3, away);
+    for (const int truck : {4, 8}) {
+        if (!visible.trucks) {
+            move(truck, away);
+            // Both wheels hang on the truck. Cancel its displacement in
+            // their parent frame when only the truck should disappear.
+            if (visible.wheels) {
+                auto back = rotate(conjugate(normalised(lanes[truck].rotation)), scaled(away, -1.f));
+                for (int i = 0; i < 3; ++i) {
+                    const float k = lanes[truck].scale[i];
+                    if (std::abs(k) > 0.001f) back[i] /= k;
+                }
+                move(truck + 2, back);
+                move(truck + 3, back);
+            }
+        } else if (!visible.wheels) {
+            move(truck + 2, away);
+            move(truck + 3, away);
+        }
+    }
+}
+
+// This is a board submission. Keep the snapshot on the stack so a nested
+// submission has its own copy and there is no stale buffer to restore later.
+std::uintptr_t draw(const Submission& board, std::uintptr_t slot, Submit submit) {
+    Restore restore;
+    const auto before = GetLastError();
+    try { select_parts(board, restore); } catch (...) {}
+    SetLastError(before);
+    const auto result = submit(slot, board.data);
+    const auto error = GetLastError();
+    for (int b = 3; b <= 11; ++b) {
+        if (!(restore.changed & (1u << b))) continue;
+        const auto& lane = restore.before[b];
+        (void)store(bone_at(restore.buffer, b), lane.rotation, xyz(lane.position));
+    }
+    SetLastError(error);
+    return result;
+}
+} // namespace
+
+void prepare_model(std::uintptr_t animation, std::uintptr_t data, std::uint64_t player) noexcept {
+    pending = {};
+    if (data && animation > native::render_animation_interface_offset && board_models::active() &&
+        (player || animation - native::render_animation_interface_offset == holder_now.load(std::memory_order_acquire)))
+        pending = {animation, data, player};
+}
+
+std::uintptr_t submit_model(std::uintptr_t slot, std::uintptr_t data, Submit submit) {
+    const auto board = pending;
+    pending = {};
+    if (data && data == board.data) return draw(board, slot, submit);
+    return submit(slot, data);
 }
 }

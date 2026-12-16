@@ -413,7 +413,7 @@ std::string show_board(std::uintptr_t base, const NativeFrame &local, const Pose
 }
 } // namespace
 bool show_remote(std::uintptr_t base, std::uintptr_t client, const NativeFrame &local, const Pose &pose,
-                 std::string &detail) {
+                 std::string &detail, std::uint64_t player) {
     (void)client;
     auto &r = remote();
     try {
@@ -432,6 +432,7 @@ bool show_remote(std::uintptr_t base, std::uintptr_t client, const NativeFrame &
             std::lock_guard lock(r.mutex);
             require(!r.failed, r.issue.c_str());
             r.target = pose;
+            r.target_player = player;
             ++r.target_revision;
             r.pose_driven.store(!pose.skater.empty(), std::memory_order_release);
         }

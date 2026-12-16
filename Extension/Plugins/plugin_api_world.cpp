@@ -2454,6 +2454,41 @@ struct WorldApi {
         } else size = position_of(L, 2, "a bone's size");
         return result(L, game_of(plugin).board_scale(plugin.id(), bone, size));
     }
+    // model("local" or player, {path = "...rsvm", deck = false, trucks = true, wheels = true}).
+    // A missing path only changes visibility. nil releases this plugin's selection.
+    static int board_model(lua_State* L) {
+        auto& plugin = permitted(L, "board.model", "reskate.board.model");
+        std::uint64_t player{};
+        if (lua_type(L, 1) != LUA_TSTRING || checked_text(L, 1, 20, "a player") != "local") {
+            need(L, plugin, "session.read", "reskate.board.model for a session player");
+            player = player_id(L, 1, "a session player or \"local\"");
+            const auto& session = plugin.services_.session();
+            const auto found = std::ranges::find(session.players, player, &SessionPlayer::id);
+            if (found == session.players.end() || found->server) return result(L, "that player is not in this session");
+            if (found->me) player = 0;
+        }
+        if (lua_isnoneornil(L, 2)) return result(L, game_of(plugin).board_model(plugin.id(), player, std::nullopt));
+        luaL_checktype(L, 2, LUA_TTABLE);
+        board_models::Style style;
+        lua_getfield(L, 2, "path");
+        if (!lua_isnil(L, -1)) {
+            const auto path = checked_text(L, -1, 200, "a board model's path");
+            if (!path.ends_with(".rsvm")) luaL_error(L, "a board model is a .rsvm file");
+            style.file = package_file(L, plugin, path);
+            std::error_code error;
+            if (!std::filesystem::is_regular_file(style.file, error)) luaL_error(L, "the board model is missing from the package");
+        }
+        lua_pop(L, 1);
+        const auto visible = [&](const char* name, bool fallback) {
+            lua_getfield(L, 2, name);
+            if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
+            const bool value = lua_isnil(L, -1) ? fallback : lua_toboolean(L, -1) != 0;
+            lua_pop(L, 1);
+            return value;
+        };
+        style.visible = {visible("deck", style.file.empty()), visible("trucks", true), visible("wheels", true)};
+        return result(L, game_of(plugin).board_model(plugin.id(), player, style));
+    }
     // park({12, 13, 14, 15}): these bones out of sight on every board, other players' too.
     static int board_park(lua_State* L) {
         auto& plugin = plugin_of(L);
@@ -4478,7 +4513,7 @@ void WorldApi::install(Plugin& plugin, lua_State* L) {
                                 {"shape_launch", shape_launch}, {"hide", hide_skater}, {"reach", reach}, {"carry", carry}, {"hand", hand}, {"joint", skater_joint}, {"pose", skater_pose}, {"pose_others", skater_pose_others},
                                 {"read_pose", skater_read_pose}});
     add_functions(L, "board", {{"motion", board_motion}, {"bones", board_bones}, {"set", board_set}, {"mount", board_mount}, {"hide", board_hide}, {"clear", board_clear}, {"scale", board_scale},
-                               {"park", board_park}, {"fit", board_fit}, {"toss", board_toss}, {"parameters", board_parameters},
+                               {"model", board_model}, {"park", board_park}, {"fit", board_fit}, {"toss", board_toss}, {"parameters", board_parameters},
                                {"set_parameter", board_set_parameter}, {"clear_parameter", board_clear_parameter}, {"parameter_scopes", board_parameter_scopes}});
     add_functions(L, "camera", {{"look", camera_look}, {"set", camera_set}, {"follow", camera_follow}, {"release", camera_release}, {"held", camera_held}, {"get", camera_get}, {"cycle", camera_cycle}});
     add_functions(L, "trainer", {{"set_point", set_point}, {"back", back}, {"hold_preset", hold_preset}});

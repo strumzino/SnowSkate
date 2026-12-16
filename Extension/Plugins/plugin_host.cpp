@@ -204,6 +204,8 @@ void Host::follow_session() {
         if (!has(session_.players, player.id)) joined.push_back(player);
     for (const auto& player : session_.players)
         if (!has(now.players, player.id)) left.push_back(player);
+    for (const auto& player : left)
+        if (!player.me) environment_.game().board_player_left(player.id);
     session_ = std::move(now);
     if (joined.empty() && left.empty()) return;
     for (auto& [id, entry] : entries_) {

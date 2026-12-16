@@ -190,11 +190,12 @@ HiddenJoint &hidden_joint() {
     static auto *value = new HiddenJoint;
     return *value;
 }
-void apply_render_pose(std::uintptr_t animation_interface, std::uintptr_t render_data) {
+std::uint64_t apply_render_pose(std::uintptr_t animation_interface, std::uintptr_t render_data) {
     auto &r = remote();
     const auto holder = watched().board_holder[peer_slot].load(std::memory_order_acquire);
-    if (!holder || animation_interface != holder + 0xc0)
-        return;
+    if (!holder || animation_interface != holder + native::render_animation_interface_offset)
+        return 0;
+    std::uint64_t player{};
     const auto error = GetLastError();
     // Placement can cause nested engine notifications while animation_hook
     // owns the lock. The normal render publication will apply the frozen pose.
@@ -214,7 +215,7 @@ void apply_render_pose(std::uintptr_t animation_interface, std::uintptr_t render
                 r.next_board_safety_audit = now + 1000;
             }
             const auto pose = skeleton(shared().base, holder, max_board_bones - 1);
-            const auto published_buffer = ptr(render_data, 0x10);
+            const auto published_buffer = ptr(render_data, native::render_pose_buffer_offset);
             if (pose.buffer && published_buffer) {
                 // addr::engine::board_render_pose publishes rig+0xd0 at RenderPoseData+0x10.
                 // Verify that this is the buffer we are about to supply.
@@ -222,6 +223,7 @@ void apply_render_pose(std::uintptr_t animation_interface, std::uintptr_t render
                         "Skateboard renderer uses a different animation buffer.");
                 // The board rig re-evaluates every frame: always written.
                 if (apply_skeleton(shared().base, holder, r.board_render_pose, max_board_bones - 1)) {
+                    player = r.board_player;
                     if (++r.board_applied == 1)
                         logging::log(logging::Level::info, logging::Channel::runtime,
                                      "Multiplayer: skateboard pose published to renderer; holder={:#x}, "
@@ -235,6 +237,7 @@ void apply_render_pose(std::uintptr_t animation_interface, std::uintptr_t render
         }
     }
     SetLastError(error);
+    return player;
 }
 // `evaluated`: the native graph ran in this callback and wrote its own pose.
 void apply_animation(std::uintptr_t component, bool evaluated) {
@@ -290,6 +293,7 @@ void apply_animation(std::uintptr_t component, bool evaluated) {
                 place_board(shared().base, r.board_entity, r.target.board.front());
                 // The board rig evaluates separately from the skater rig.
                 // Supply its bones at render publication, after evaluation.
+                r.board_player = r.target_player;
                 r.board_render_pose.assign(r.target.board.begin() + 1, r.target.board.end());
             } catch (const std::exception &e) {
                 r.board_failed = true;
@@ -344,13 +348,14 @@ bool render_pose_hook(std::uintptr_t animation_interface, std::uintptr_t render_
         listener(animation_interface, render_data);
     if (const auto listener = shared().render_listener.load(std::memory_order_acquire); result && listener)
         listener(animation_interface);
+    std::uint64_t board_player{};
     // A board holder's animation interface is holder + 0xc0.
-    if (const auto slot = result && animation_interface > 0xc0
-                              ? watching(watched().board_holder, animation_interface - 0xc0)
+    if (const auto slot = result && animation_interface > native::render_animation_interface_offset
+                              ? watching(watched().board_holder, animation_interface - native::render_animation_interface_offset)
                               : max_remote_players;
         slot < max_remote_players) {
         const PeerScope scope(slot);
-        apply_render_pose(animation_interface, render_data);
+        board_player = apply_render_pose(animation_interface, render_data);
     }
     // A pose override of the local skater, after everything that ran since its animation update.
     if (const auto listener = shared().override_render_listener.load(std::memory_order_acquire); result && listener) {
@@ -361,11 +366,12 @@ bool render_pose_hook(std::uintptr_t animation_interface, std::uintptr_t render_
     // Last, so that what it does to a board's pose (another player's included) is what is drawn:
     // the breakable deck's parts, and plugins' board (reskate.board).
     if (result) board_pose::on_render_pose(animation_interface);
+    board_pose::prepare_model(animation_interface, result ? render_data : 0, board_player);
     return result;
 }
 // Called right after render_pose with the same render data; the bones are copied for the render in it.
 std::uintptr_t submit_render_pose_hook(std::uintptr_t slot, std::uintptr_t render_data) {
-    const auto result = shared().original_submit_render_pose(slot, render_data);
+    const auto result = board_pose::submit_model(slot, render_data, shared().original_submit_render_pose);
     if (override_drawn_data && render_data == override_drawn_data) {
         const auto animation_interface = std::exchange(override_drawn_interface, 0);
         override_drawn_data = 0;

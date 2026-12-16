@@ -802,7 +802,7 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
                                         hidden ? out_of_sight(p.render_pose)
                                         : spot ? moved_by(p.render_pose, *spot)
                                         : elsewhere ? placed : p.render_pose,
-                                        p.native_status);
+                                        p.native_status, hidden ? 0 : p.member.id);
                 const auto distance = nearest_distance(p, local, view);
                 // (Placed, they are drawn every frame: the place may move every frame.)
                 p.far_interval = p.visible && !hidden && !elsewhere ? far_sample_interval(p, distance) : 0;

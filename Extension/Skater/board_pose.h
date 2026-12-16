@@ -63,4 +63,9 @@ std::optional<std::array<Bone, bones>> read();
 void tick(std::uintptr_t base, std::uintptr_t component) noexcept;
 // From the render pose hook (native_skater.cpp), every skeleton handed to the renderer.
 void on_render_pose(std::uintptr_t animation_interface) noexcept;
+// Only during the renderer's copy, after other overrides. A zero peer still
+// needs a positive local holder match (a puppet or an NPC has no player).
+using Submit = std::uintptr_t (*)(std::uintptr_t, std::uintptr_t);
+void prepare_model(std::uintptr_t animation_interface, std::uintptr_t render_data, std::uint64_t peer) noexcept;
+std::uintptr_t submit_model(std::uintptr_t slot, std::uintptr_t render_data, Submit submit);
 }

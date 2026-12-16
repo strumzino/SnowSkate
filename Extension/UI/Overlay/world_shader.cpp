@@ -1,4 +1,5 @@
 #include "world_shader.h"
+#include "board_models.h"
 #include "world_shader_play.h"
 #include "screen_shader_vs_dxil.h"
 #include "plugin_shader_compile.h"
@@ -297,7 +298,7 @@ void place(Asked& a) {
     // Follow the x-ray pose while the body is asked for.
     if (body != body_wanted.load()) xray::prepare("world shader", body);
     body_wanted.store(body);
-    depth_tracker.set_wanted(any);
+    depth_tracker.set_wanted(any || board_models::drawing());
 }
 // After the layers changed (set, cleared, the player's order or choices): their order, then their places. Under asked()'s
 // lock.
@@ -436,7 +437,19 @@ struct Uploaded {
     std::uint64_t version{}, at{};
 };
 using DataUploaded = std::array<Uploaded, most_layers>;
+struct BoardGraphics {
+    using Key = std::weak_ptr<const viewmodel::Model>;
+    std::map<Key, ComPtr<ID3D12Resource>, std::owner_less<Key>> meshes;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+    DXGI_FORMAT format{DXGI_FORMAT_UNKNOWN};
+    ComPtr<ID3D12DescriptorHeap> view;
+    ComPtr<ID3D12Resource> depth;
+    std::uint64_t frame{};
+    bool failed{};
+};
 struct Shared {
+    BoardGraphics boards;
     std::mutex mutex;
     std::unordered_map<ID3D12GraphicsCommandList*, Notes> notes;
     ID3D12CommandQueue* queue{};
@@ -2089,7 +2102,7 @@ bool snapshot_depth(Shared& s, ID3D12CommandQueue* queue, ExecuteFn original, st
     // The renderer's view of this depth's own frame (the frame number its list recorded with the barrier), kept with the
     // copy once it is made (picture_camera.h). None kept for that frame: the guess, and reskate_view not known.
     detail::DepthView seen;
-    if (body_wanted.load()) {
+    if (body_wanted.load() || board_models::drawing()) {
         xray::View own;
         if (xray::view_of_frame(depth_frame, own))
             seen = detail::view_for_depth(detail::RenderedView{own.camera, own.vertical_fov, own.near_plane, own.far_plane},
@@ -2108,6 +2121,7 @@ bool snapshot_depth(Shared& s, ID3D12CommandQueue* queue, ExecuteFn original, st
     s.copy_ring.fenced(at, s.fence_value);
     s.depth_copied_frame = s.frame;
     if (stencil_readable) s.stencil_copy_age = {detail::StencilSource::world, s.frame};
+    s.boards.frame = depth_frame;
     s.depth_view = seen;
     s.view = seen.planes;
     ++s.depth_copies;
@@ -2540,6 +2554,8 @@ void begin_layers(Shared& s, ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_
     if (measure) record_measure(s, list, measure_slot, move);
 }
 
+#include "world_shader_boards.inl"
+
 // The camera for the shader: the game's now, else, for up to 5 s, the last one read for a picture of this size. While
 // the game hitched (froze for a moment, then came back) no camera was read, and the shader went for 240 frames
 // (2026-11-16); the camera does not move while the game is frozen.
@@ -2619,7 +2635,7 @@ bool record_shader(Shared& s) {
     s.timer_waiting[at] = false;
     // The plugins' shaders that are ready.
     const Drawn drawn = ready_layers(s, a, colour_desc.Width, colour_desc.Height);
-    if (!drawn.count) {
+    if (!drawn.count && !board_models::drawing()) {
         s.why = "no plugin's shader is ready (compiling, or refused)";
         return false;
     }
@@ -2703,9 +2719,10 @@ bool record_shader(Shared& s) {
     const auto move = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to_state) { transition(list, r, from, to_state); };
     // The measurements first, on the picture as the game drew it, copied out for the CPU (take_light, take_measurements):
     // every frame, for the picture's brightness; the near distance's only with an anchor set.
-    begin_layers(s, list, upload, table, anchored == drawn.count ? 0 : anchored, true, at, move);
+    begin_layers(s, list, upload, table, anchored == drawn.count ? 0 : anchored, drawn.count != 0, at, move);
     draw_layers(s, list, drawn, s.colour, target, upload, data_at, colour_desc.Width, colour_desc.Height, shader_stamp(at), table, memory_targets_ours,
                 move);
+    draw_boards(s, list, target, table, colour_desc.Width, colour_desc.Height);
 
     transition(list, s.colour, D3D12_RESOURCE_STATE_RENDER_TARGET, before);
     transition(list, s.picture.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -2717,7 +2734,7 @@ bool record_shader(Shared& s) {
     }
     // Only once the list is closed (it goes to the GPU now): one that failed to close never runs, and its slot read
     // back next time would be an older frame's, taken as this one's.
-    s.measure_waiting[at] = true;
+    s.measure_waiting[at] = drawn.count != 0;
     s.measure_anchored[at] = anchored < drawn.count;
     s.measure_fresh[at] = s.depth_copied_frame == s.frame;
     s.timer_waiting[at] = s.timer_heap != nullptr;
@@ -3127,7 +3144,7 @@ bool draw_inside(Shared& s, ID3D12GraphicsCommandList* list, ID3D12Resource* pic
     auto& a = asked();
     std::lock_guard asked_lock(a.mutex);
     const Drawn drawn = ready_layers(s, a, desc.Width, desc.Height);
-    if (!drawn.count) return false;
+    if (!drawn.count && !board_models::drawing()) return false;
     // A slot the GPU is done with: its views and its part of the upload buffer are written below, and an earlier draw in it
     // may still be waiting to run (its list not yet submitted, or submitted and not yet past). None free: not drawn inside.
     const std::size_t slot = s.inside_next;
@@ -3147,7 +3164,7 @@ bool draw_inside(Shared& s, ID3D12GraphicsCommandList* list, ID3D12Resource* pic
     // be the last frame's under this frame's camera (taken from it, the distance was learnt wrong and the snow round the
     // skater went, 2026-11-16). Drawn inside on every frame, the light was never measured at all.
     const std::size_t measured_at = s.allocators.size() + slot;
-    bool measure_here = s.measure && s.measure_pipeline && s.measure_cpu && s.fence;
+    bool measure_here = drawn.count && s.measure && s.measure_pipeline && s.measure_cpu && s.fence;
     // (The slot is free by now: its list has run, past its fence, or was thrown away, which left nothing waiting.)
     if (s.measure_waiting[measured_at]) {
         if (s.inside.fence[slot] != 0) take_light(s, s.measure_cpu + measured_at * measure_slice);
@@ -3218,6 +3235,7 @@ bool draw_inside(Shared& s, ID3D12GraphicsCommandList* list, ID3D12Resource* pic
     // the list has run (above), against the budget with the body pass's (the review, 2026-12-03).
     begin_layers(s, list, upload, table, 0, measure_here, measured_at, move);
     draw_layers(s, list, drawn, picture, target, upload, data_at, desc.Width, desc.Height, inside_stamp(slot), table, memory_targets_inside, move);
+    draw_boards(s, list, target, table, desc.Width, desc.Height);
     {
         // The memories this draw swapped, kept for its slot until its batch is submitted: thrown away with the game's
         // recording, their history is not what the swap says (layer_memories.h).
@@ -3722,6 +3740,21 @@ void allow(bool playing, bool in_menu) noexcept {
     }
     allowed.store(yes);
 }
+void boards_changed() noexcept {
+    try {
+        const bool wanted = board_models::drawing();
+        xray::prepare("board models", wanted);
+        {
+            auto& a = asked();
+            std::lock_guard lock(a.mutex);
+            place(a);
+        }
+        if (wanted) {
+            ensure_hooks();
+            compile_boards();
+        }
+    } catch (...) {}
+}
 bool on() noexcept { return depth_tracker.wanted(); }
 void install(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list) noexcept {
     if (!device || !queue || !list) return;
@@ -3742,10 +3775,20 @@ void present(std::uint32_t width, std::uint32_t height) noexcept {
     try {
         auto& s = shared();
         std::lock_guard lock(s.mutex);
+        std::erase_if(s.boards.meshes, [&](const auto& row) {
+            if (!row.first.expired()) return false;
+            if (row.second) retire(s, row.second);
+            return true;
+        });
+        if (!board_models::drawing() && s.boards.depth) {
+            retire(s, s.boards.depth);
+            s.boards.depth.Reset();
+        }
         const bool ready = original_execute.load() && original_reset.load() && !s.failed && s.queue;
         active.store(ready && depth_tracker.wanted() && allowed.load());
         tracking.store(active.load() && lists_followed.load());
         if (!active.load()) {
+            if (s.active_frames && board_models::drawing()) board_models::suspend();
             s.active_frames = 0;
             s.notes.clear();
             // The world's depth is found again when the shader is back: a level loaded meanwhile has a
@@ -3895,6 +3938,8 @@ void release() noexcept {
         s.picture.Reset();
         s.memories.by_layer.clear();
         s.memories.in_slot = {};
+        s.boards = {};
+        board_models::suspend();
         s.retiring.clear(); // the overlay waits for the GPU before it tears down
         s.depth_copy.Reset();
         s.depth_pipeline.Reset();

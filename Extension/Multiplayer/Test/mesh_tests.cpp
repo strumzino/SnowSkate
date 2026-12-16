@@ -299,7 +299,7 @@ NativeFrame capture_local(std::uintptr_t base, std::uintptr_t client, bool full_
     captured_full_pose = full_pose;
     return capture_local(base, client);
 }
-bool show_remote(std::uintptr_t, std::uintptr_t, const NativeFrame &, const Pose &pose, std::string &) {
+bool show_remote(std::uintptr_t, std::uintptr_t, const NativeFrame &, const Pose &pose, std::string &, std::uint64_t) {
     shown_root = pose.root.position[0];
     shown_at = now_us();
     return true;

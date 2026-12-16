@@ -42,6 +42,7 @@ constexpr Capability capabilities[] = {
     {"skater.animation", "SKATER", Risk::red, "Play, edit and record your skater's animations"},
     {"trainer", "SKATER", Risk::red, "Send your skater back to a set point"},
     {"outfit", "SKATER", Risk::red, "Change what your skater wears"},
+    {"board.model", "SKATER", Risk::amber, "Change individual players' board models and parts on your screen"},
     {"board", "SKATER", Risk::amber, "Change how your board is drawn"},
     {"skater.read", "SKATER", Risk::grey, "Read your skater's position, speed, state and physics"},
     {"events.tricks", "SKATER", Risk::grey, "Follow your tricks, lines and trick score"},
@@ -300,6 +301,7 @@ std::string approval_prompt(const std::vector<PermissionGroup>& groups) {
             if (has("trainer")) actions.push_back("send your skater back to a set point");
             if (has("skater.animation")) actions.push_back("play, edit, or record skater animations");
             if (has("outfit")) actions.push_back("change what your skater wears");
+            if (has("board.model")) actions.push_back("change individual players' boards on your screen");
             if (has("board")) actions.push_back("change how your board is drawn");
             if (has("skater.read")) actions.push_back("read your skater's position, speed, state, and physics");
             if (has("events.tricks")) actions.push_back("follow your tricks, lines, and score");

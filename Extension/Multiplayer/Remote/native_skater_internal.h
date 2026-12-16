@@ -99,6 +99,7 @@ struct Remote {
     std::atomic<std::uint64_t> generation{};
     // Frozen with entity placement, independent of newer network snapshots.
     std::vector<Transform> board_render_pose;
+    std::uint64_t target_player{}, board_player{}; // frozen with each pose, never inferred from a reusable slot
     std::atomic<bool> board_ready{};
     std::atomic<std::uint64_t> applied{};
     std::atomic<std::uint64_t> board_applied{};

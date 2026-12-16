@@ -538,6 +538,12 @@ struct FakeGame final : Game {
         calls.push_back(std::format("board hide {} {}{}", plugin, bone, everyone ? " everyone" : ""));
         return {};
     }
+    std::string board_model(std::string_view plugin, std::uint64_t player, const std::optional<dingosdk::board_models::Style>& style) override {
+        calls.push_back(std::format("board model {} {} {}", plugin, player,
+            style ? std::format("{} {} {} {}", style->file.filename().string(), style->visible.deck, style->visible.trucks, style->visible.wheels) : "clear"));
+        return {};
+    }
+    void board_player_left(std::uint64_t player) override { calls.push_back(std::format("board left {}", player)); }
     void board_park(std::string_view plugin, std::vector<int> bones) override { calls.push_back(std::format("board park {} {}", plugin, bones.size())); }
     std::string board_scale(std::string_view plugin, int bone, std::optional<Vec3> size) override {
         if (!size) calls.push_back(std::format("board scale {} {} none", plugin, bone));
@@ -7258,6 +7264,44 @@ void plugins_seek_only_their_own_animations() {
         )")});
     running(other,"seek-other",environment);running(other,"seek-denied",environment);
 }
+void plugins_choose_individual_boards() {
+    TestEnvironment environment;
+    auto& game = environment.fake;
+    Host host(environment, Side::client);
+    environment.session_now = {true, false, {{1, "Me", true, true}, {7, "Peer", false, false}}};
+    host.apply({
+        package("boards", {{manifest_file, manifest(R"("board.model","session.read")")}, {"board.rsvm", "RSVM"}, {"plugin/main.lua", R"(
+            local model = reskate.board.model
+            assert(model("local", {path = "board.rsvm", wheels = false}))
+            assert(not pcall(model, "local", {path = "../bad.rsvm"}))
+            assert(not pcall(model, "local", {path = "absent.rsvm"}))
+            assert(not pcall(model, "local", {path = "plugin/main.lua"}))
+            assert(not pcall(model, "local", {trucks = "false"}))
+            assert(not pcall(model, 0, {}))
+            assert(not model("999", {}))
+            reskate.on("player_joined", function(p)
+                if p.me then return end
+                assert(model(p, {trucks = false}))
+                assert(model(p.id, nil))
+                assert(model(p, {path = "board.rsvm", deck = true, trucks = false, wheels = false}))
+            end)
+        )"}}),
+        package("localonly", {{manifest_file, manifest(R"("board.model")")}, {"plugin/main.lua", R"(
+            assert(not pcall(reskate.board.model, "7", {}))
+        )"}}),
+        package("denied", {{manifest_file, manifest(R"("board","session.read")")}, {"plugin/main.lua", R"(
+            assert(not pcall(reskate.board.model, "local", {}))
+        )"}})
+    });
+    ticks(host, environment, 1);
+    for (auto name : {"boards", "localonly", "denied"}) running(host, name, environment);
+    check(game.called("board model boards 0 board.rsvm false true false") && game.called("board model boards 7  true false true") &&
+          game.called("board model boards 7 clear") && game.called("board model boards 7 board.rsvm true false false"), environment.all());
+    environment.session_now = {};
+    ticks(host, environment, 1);
+    check(game.called("board left 7") && !game.called("board left 1"), "Leaving clears remote boards and keeps the offline selection");
+}
+
 void plugins_show_a_viewmodel() {
     TestEnvironment environment;
     auto& game = environment.fake;
@@ -11169,6 +11213,7 @@ int main() {
 #endif
         run(plugins_reach_cruise_and_read_the_mouse);
         run(plugins_set_the_flip_speed);
+        run(plugins_choose_individual_boards);
         run(plugins_show_a_viewmodel);
         run(plugins_prepare_only_their_own_package_models);
         run(plugins_seek_only_their_own_animations);
