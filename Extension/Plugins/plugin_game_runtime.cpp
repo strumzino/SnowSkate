@@ -2816,6 +2816,11 @@ public:
         multiplayer::spectate_party_member(player);
         return {};
     }
+    std::string camera_zoom(std::string_view plugin, float scale) override {
+        if (scale == 1.0f) zooms_.erase(std::string(plugin));
+        else zooms_.insert_or_assign(std::string(plugin), Zoom{scale, GetTickCount64()});
+        return {};
+    }
     void release_camera(std::string_view plugin) override {
         if (follower_ == plugin) follow_player(plugin, 0);
         if (camera_holder_ != plugin) return;
@@ -2836,19 +2841,25 @@ public:
         const auto play = world_shader::detail::play_input(base != 0, world_playing, in_menu, replay);
         world_shader::allow(play.playing, play.menu);
         world_views::allow(base && ready && !in_menu); // (a second view of the world only while it is played)
+        std::string detail;
         if (multiplayer::party_spectating()) {
             // Spectate has the lease now, and gives the game's camera back itself.
             camera_shown_ = camera_releasing_ = false;
             if (!camera_holder_.empty()) camera_status_ = "Spectate has the camera";
-            return;
-        }
-        std::string detail;
-        if (!camera_holder_.empty()) {
+        } else if (!camera_holder_.empty()) {
             camera_shown_ = update_party_camera(base, client, ready, phase, &camera_pose_, detail, camera_fov_);
             if (!camera_shown_ && !detail.empty()) camera_status_ = detail;
         } else if (camera_releasing_ && update_party_camera(base, client, ready, phase, nullptr, detail)) {
             camera_releasing_ = false;
         }
+        // The plugins' zoom, over whichever camera that left with the view (after it set its field of view): each asked
+        // for within the last zoom_hold_ms, multiplied.
+        const auto now = GetTickCount64();
+        std::erase_if(zooms_, [&](const auto& z) { return now - z.second.at > zoom_hold_ms; });
+        float zoom = 1.0f;
+        for (const auto& entry : zooms_) zoom *= entry.second.scale;
+        std::string zoom_detail;
+        (void)zoom_camera(base, client, phase, std::clamp(zoom, 0.25f, 2.0f), zoom_detail);
     }
     std::string skater_surface_sound(std::string_view plugin, std::optional<std::uint32_t> word, std::uint32_t fields) override {
         if (!surfacer_.empty() && surfacer_ != plugin) return "another plugin sets the skater's surface sound";
@@ -2973,6 +2984,7 @@ public:
             buttons_owner_.clear();
         }
         if (free_camera_owner_ == plugin) (void)free_camera(plugin, false);
+        zooms_.erase(std::string(plugin));
         if (pad_flight_owner_ == plugin) (void)pad_flight(plugin, false);
         if (competition_owner_ == plugin) competition(plugin, false);
         stop_clip(plugin);
@@ -3272,6 +3284,13 @@ private:
     std::uintptr_t base_;
     std::string capture_owner_, capture_file_; // the plugin whose capture it is, and where it saved to
     std::string camera_holder_, follower_, camera_status_;
+    // The plugins' zooms (camera_zoom): each one's, and when it last asked; gone zoom_hold_ms after.
+    struct Zoom {
+        float scale{1};
+        ULONGLONG at{};
+    };
+    static constexpr ULONGLONG zoom_hold_ms = 300;
+    std::map<std::string, Zoom, std::less<>> zooms_;
     std::array<float, 16> camera_pose_{};
     float camera_fov_{};
     bool camera_shown_{}, camera_releasing_{};

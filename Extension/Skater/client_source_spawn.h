@@ -192,6 +192,11 @@ std::uintptr_t client_free_camera_view() noexcept;
 // `fov` is applied to the spectate camera while it is held; its own comes back after.
 bool update_party_camera(std::uintptr_t base, std::uintptr_t client, bool ready, bool phase,
     const std::array<float, 16>* transform, std::string& detail, float fov = 0) noexcept;
+// The plugins' zoom (reskate.camera.zoom): the field of view of whichever camera has the view, times `scale` (1: its own
+// again). Client thread, every tick, after everything else that sets a camera's field of view on that tick
+// (update_party_camera, Freecam). First person's camera, which sets its own every frame after this, takes it on its own value
+// (detail::camera_zoom_now). False, and why in `detail`, when it cannot be applied now.
+bool zoom_camera(std::uintptr_t base, std::uintptr_t client, bool phase, float scale, std::string& detail) noexcept;
 // The local skater's animation component (what the pose hooks are called with), or 0. Client thread.
 std::uintptr_t local_skater_component(std::uintptr_t base, std::uintptr_t client) noexcept;
 bool read_local_camera_transform(std::uintptr_t base, std::uintptr_t client, std::array<float, 16>& transform) noexcept;

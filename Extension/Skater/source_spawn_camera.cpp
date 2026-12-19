@@ -3,6 +3,9 @@
 #include "Engine/Game/Build/20260929/engine.h"
 #include "Engine/Game/UI/game_view.h"
 #include "free_flight.h"
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <intrin.h>
 
 namespace dingosdk::client_source::detail {
@@ -181,6 +184,57 @@ bool update_party_camera(std::uintptr_t base, std::uintptr_t client, bool ready,
         detail = "Spectating party member."; return true;
     } catch (const SourceGuard& issue) { detail = issue.message; }
       catch (...) { detail = "Native spectate camera is unavailable."; }
+    return false;
+}
+// The plugins' zoom. Each tick, the camera that has the view has its field of view set to the one it had times the zoom: the
+// one it had is what something else last set there (the camera refreshing it from its settings, a plugin's camera, Freecam),
+// taken afresh whenever the value found is nearer it than what this wrote last; a value only eased a little from this one's
+// own (a camera easing its field of view towards a target) is not taken, or the zoom would close in on itself tick by tick.
+// Given back as it was when the zoom ends or another camera has the view, only while the camera still holds this one's value
+// (one set since by something else stays), and never in a world the camera is no longer part of.
+namespace {
+std::atomic<float> zoom_now{1.0f};
+}
+float client_source::detail::camera_zoom_now() noexcept { return zoom_now.load(std::memory_order_relaxed); }
+bool zoom_camera(std::uintptr_t base, std::uintptr_t client, bool phase, float scale, std::string& detail) noexcept {
+    struct Zoomed { std::uintptr_t camera{}, context{}; float own{}, written{}; };
+    static Zoomed zoomed;
+    SourceLastError error;
+    const bool wanted = std::isfinite(scale) && scale > 0 && std::abs(scale - 1.0f) > 1e-4f;
+    zoom_now.store(wanted ? scale : 1.0f, std::memory_order_relaxed);
+    if (!wanted && !zoomed.camera) return true;
+    auto& s = source_state();
+    if (!s.initialized.load(std::memory_order_acquire) || s.busy.test_and_set(std::memory_order_acquire)) return false;
+    SourceBusyScope busy{s.busy};
+    try {
+        auto& trial = s.trial;
+        source_require(base == trial.base && phase, "The camera is not ready.");
+        const auto camera = source_camera_snapshot(trial, client);
+        // A destroyed world took its camera with it: forget it, writing nothing.
+        if (zoomed.camera && camera.identity.context != zoomed.context) zoomed = {};
+        const auto give_back = [&] {
+            float now{};
+            if (zoomed.camera && first_person_read(zoomed.camera + camera_fov_offset, &now, sizeof(now)) && now == zoomed.written)
+                (void)first_person_write_fov(zoomed.camera, zoomed.own);
+            zoomed = {};
+        };
+        // First person sets its camera's field of view every frame, after this, and takes the zoom on its own value.
+        auto& arm = first_person_arm();
+        const bool first_person = arm.thread.load(std::memory_order_acquire) != 0 && camera.active && arm.camera == camera.active;
+        if (zoomed.camera && (!wanted || first_person || camera.active != zoomed.camera)) give_back();
+        if (!wanted || first_person) return true;
+        source_require(camera.active != 0, "No camera has the view.");
+        float now{};
+        source_require(first_person_read(camera.active + camera_fov_offset, &now, sizeof(now)) && std::isfinite(now) && now > 1.0f && now < 175.0f,
+                       "The camera's field of view cannot be read.");
+        if (!zoomed.camera) zoomed = {camera.active, camera.identity.context, now, now};
+        else if (now != zoomed.written && std::abs(now - zoomed.own) < std::abs(now - zoomed.written)) zoomed.own = now;
+        const float fov = std::clamp(zoomed.own * scale, 5.0f, 170.0f);
+        source_require(first_person_write_fov(camera.active, fov), "The camera's field of view cannot be written.");
+        zoomed.written = fov;
+        return true;
+    } catch (const SourceGuard& issue) { detail = issue.message; }
+      catch (...) { detail = "The camera is unavailable."; }
     return false;
 }
 bool read_local_camera_transform(std::uintptr_t base, std::uintptr_t client, std::array<float, 16>& transform) noexcept {

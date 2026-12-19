@@ -543,7 +543,7 @@ void debug_flight_tick(SourceTrial& trial, std::uintptr_t client, bool ready, bo
     debug.flight_ready = true;
     // Written every tick: the camera may refresh its FOV from its own settings.
     if (debug.first_person && debug.first_person_fov > 0)
-        (void)first_person_write_fov(camera.identity.camera, debug.first_person_fov);
+        (void)first_person_write_fov(camera.identity.camera, debug.first_person_fov * camera_zoom_now());
     else if (!debug.first_person && debug.free_camera_fov > 0) {
         if (!debug.free_camera_saved_fov) {
             float current{};

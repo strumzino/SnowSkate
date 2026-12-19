@@ -220,7 +220,7 @@ void first_person_on_render(std::uintptr_t animation_interface) noexcept {
             source_require(valid_flight_transform(matrix), "First-person spring pose is invalid.");
             arm.transform(arm.camera, &matrix);
             arm.matrix = matrix;
-            if (arm.fov > 0) (void)first_person_write_fov(arm.camera, arm.fov);
+            if (arm.fov > 0) (void)first_person_write_fov(arm.camera, arm.fov * camera_zoom_now());
         }
     } catch (...) {}
     SetLastError(error);

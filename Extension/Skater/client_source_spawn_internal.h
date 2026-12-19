@@ -264,6 +264,8 @@ FirstPersonArm& first_person_arm();
 void first_person_disarm() noexcept;
 bool first_person_read(std::uintptr_t address, void* out, std::size_t size) noexcept;
 bool first_person_write_fov(std::uintptr_t camera, float fov) noexcept;
+// The plugins' zoom now (source_spawn_camera.cpp's zoom_camera; 1 none): first person's field of view is its own times this.
+float camera_zoom_now() noexcept;
 void first_person_restore_fov(InteractiveDebug& debug) noexcept;
 void free_camera_restore_fov(InteractiveDebug& debug) noexcept;
 std::uintptr_t first_person_component(std::uintptr_t base, std::uintptr_t client);
