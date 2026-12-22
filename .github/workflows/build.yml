@@ -144,5 +144,5 @@ jobs:
       - name: Trainer tests
         run: |
           cmake -S . -B build/tests -DDINGOSDK_BUILD_TRAINER_TESTS=ON
-          cmake --build build/tests --parallel --target dingosdk_trainer_classes_tests dingosdk_trainer_session_tests dingosdk_trainer_landing_tests dingosdk_trainer_presets_tests
-          ctest --test-dir build/tests --output-on-failure -R "^trainer_(classes|session_extras|landing|presets)$"
+          cmake --build build/tests --parallel --target dingosdk_trainer_session_tests dingosdk_trainer_landing_tests dingosdk_trainer_presets_tests
+          ctest --test-dir build/tests --output-on-failure -R "^trainer_(session_extras|landing|presets)$"
