@@ -268,6 +268,8 @@ public:
     // Its name in the menu's PLUGINS section: its page's title, its id when it only has panels, or
     // empty for none.
     std::string page_name() const;
+    // Its currently visible plugin-owned tabs (reskate.menu.tab).
+    std::vector<plugin_ui::TabEntry> tab_entries(bool evaluate_dynamic = true);
     // session.read: players who came and went.
     void session_changed(const std::vector<SessionPlayer>& joined, const std::vector<SessionPlayer>& left);
     // net.session: a message from the same plugin on another player's game.
@@ -371,6 +373,7 @@ private:
     friend struct PictureApi;
     friend struct ReplayApi;
     friend Game& game_of(Plugin& plugin); // plugin_api.h
+    friend bool is_authority(Plugin& plugin); // plugin_api.h
     std::uint64_t instance_{};
     struct Subcommand { std::string name, args, help; };
     struct Command { std::string help; int function{}; std::vector<Subcommand> subcommands; };
@@ -545,9 +548,23 @@ private:
     double wave_second_{};
     int wave_starts_{};
     int draw_table_{}, ui_table_{};
-    struct PanelEntry { std::string title; int function{}; int dock{}; float width{}; bool covers{}; };
+    struct PanelEntry { std::string title; int function{}; int dock{}; float width{}; bool covers{}; int columns{}; };
+    struct TabSpec {
+        std::string target, title;
+        int function{};
+        int columns{};
+        int order{};
+        std::string after;
+        bool visible{true};
+        int visible_fn{};
+        bool last_visible{true};
+        bool visibility_evaluated{false};
+    };
     std::vector<PanelEntry> panels_;
     std::optional<PanelEntry> page_;        // reskate.menu.page
+    std::vector<TabSpec> tabs_;             // reskate.menu.tab
+    bool evaluating_tabs_{false};
+    bool tab_is_visible(TabSpec& tab, bool evaluate_dynamic);
     plugin_ui::Panel* building_{};          // the panel a build is filling
     std::vector<plugin_ui::Action> pending_; // what the player did, for the build going on
     std::vector<double> toasts_;
