@@ -36,11 +36,11 @@ using Attach = void *(*)(void *superbundle, unsigned kind, void *chunk, int mode
 using PrepareToc = void (*)(void *data);
 
 std::atomic<bool> merging{};
-std::atomic<bool> reload_after{}, reload_ready{};
+std::atomic<bool> reload_after{};
 std::mutex state_mutex;
 std::string last_status;
 Progress merge_progress; // under state_mutex, while merging
-std::optional<std::vector<std::filesystem::path>> pending_levels;
+PendingLevels pending_levels; // under state_mutex
 std::optional<std::vector<std::string>> applied; // set by a live apply; the launch's list before one
 // Each level the mods in effect register, and the folder of the mod that does: set by a live apply.
 std::optional<std::vector<std::pair<std::string, std::filesystem::path>>> applied_levels;
@@ -400,10 +400,8 @@ void apply_now() {
         merging = false;
         return;
     }
-    if (!left_out.empty())
-        overlay::notify(overlay::NoticeLevel::warning, "Left out " + left_out,
-                        "It could not be merged cleanly. The other mods were applied without it.");
-    // A mod switched on now can change how tricks score from the next level load on.
+    // A mod switched on now can change how tricks score from the next level load on. The game reads its level tables
+    // from this merge then, whether or not the two below can be read.
     if (const auto scoring = mods::check_scoring(catalog); scoring.fingerprint) {
         const bool already = mods::scoring_state().fingerprint != 0;
         mods::publish_scoring(scoring);
@@ -417,6 +415,18 @@ void apply_now() {
             overlay::notify(overlay::NoticeLevel::warning, names + " changes scoring or physics",
                             "In multiplayer you are kept out of throwdowns and coop challenges until you restart without it.");
     }
+    // Read both before publishing anything else from this merge. A failed read leaves the last pair intact.
+    const auto patch = mods::engine_data_root() / L"Mods" / L".reskate";
+    std::string toc_problem;
+    auto tables = read_tables([&](const std::string &name) { return read_toc(patch / (name + ".toc"), toc_problem); });
+    if (!tables) {
+        set_status("could not apply: " + toc_problem, logging::Level::warning);
+        merging = false;
+        return;
+    }
+    if (!left_out.empty())
+        overlay::notify(overlay::NoticeLevel::warning, "Left out " + left_out,
+                        "It could not be merged cleanly. The other mods were applied without it.");
     std::string problem;
     const auto added = register_superbundles(report.superbundle_chunks, problem);
     for (const auto &name : added)
@@ -447,33 +457,24 @@ void apply_now() {
     }
     known = screens;
     loading_screen::set_live_screens(std::move(screens));
-    // The game gets both between this level and the next one, not under the level it is playing (pending_tables.h).
-    // Kept before the reload is asked for below, so that load is the one that brings them in.
-    for (const auto *name : {"globals", "items"}) {
-        std::string toc_problem;
-        const auto file = mods::engine_data_root() / L"Mods" / L".reskate" / L"Win32" / (std::string(name) + ".toc");
-        PendingTable table{std::string("Win32/") + name, read_toc(file, toc_problem)};
-        if (table.bytes.empty()) {
-            toc_problem = std::string(name) + " was not refreshed: " + toc_problem;
-        } else if (!transitions_followed.load()) {
+    // Without the transition hook, hand over the complete pair here as before.
+    const bool defer = transitions_followed.load();
+    if (new_screen) tables->front().before = starting_server;
+    if (!defer) {
+        for (const auto &table : *tables) {
             toc_problem = hand_over(table);
-        } else {
-            if (new_screen && table.superbundle == "Win32/globals") table.before = starting_server;
-            std::lock_guard lock(state_mutex);
-            pending_tables.keep(std::move(table));
+            if (problem.empty()) problem = std::move(toc_problem);
         }
-        if (problem.empty()) problem = std::move(toc_problem);
     }
     // Only maps added or taken away: nothing in the level being played changed,
     // so it is not reloaded even when asked; the maps are there to load.
     const bool reload = reload_after.exchange(false);
-    const bool needed = reload && changes_current_level(catalog, before);
+    bool needed = reload && changes_current_level(catalog, before);
     {
         std::lock_guard lock(state_mutex);
-        // Set with the manifests, so the client tick sees both in one update.
-        if (needed) reload_ready = true;
+        if (defer) pending_tables.keep(std::move(*tables));
         mods::variants_applied(catalog);
-        pending_levels = mods::level_manifest_paths(catalog);
+        needed = pending_levels.keep(mods::level_manifest_paths(catalog), needed);
         applied.emplace();
         for (const auto &mod : catalog.mods) applied->push_back(mod.name);
         applied_levels.emplace();
@@ -523,7 +524,6 @@ std::string apply(bool reload_level) {
     return reload_level ? "Applying mods; the level reloads when they are ready, unless only maps changed."
                         : "Applying mods; they take effect at the next level load.";
 }
-bool take_reload() { return reload_ready.exchange(false); }
 void before_level_transition(unsigned next) noexcept {
     try {
         transitions_followed = true;
@@ -606,9 +606,13 @@ bool placed_at_launch(const std::string &name) {
     const auto named = [&](const mods::Mod &mod) { return _stricmp(mod.name.c_str(), name.c_str()) == 0; };
     return std::ranges::any_of(launch.mods, named);   // (a mod disabled at launch is in no part of the patch)
 }
-std::optional<std::vector<std::filesystem::path>> take_level_manifests() {
+PendingLevels::Snapshot level_manifests() {
     std::lock_guard lock(state_mutex);
-    return std::exchange(pending_levels, std::nullopt);
+    return pending_levels.current();
+}
+bool finish_level_manifests(const PendingLevels::Snapshot& read) {
+    std::lock_guard lock(state_mutex);
+    return pending_levels.finish(read);
 }
 std::filesystem::path level_mod_directory(std::string_view asset) {
     const auto same = [&](const std::string &level) {

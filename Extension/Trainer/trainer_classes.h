@@ -31,13 +31,13 @@ inline constexpr std::size_t class_field_count = sizeof(class_fields) / sizeof(c
 // Starts a search for every class's live copies unless one is running. Copies found earlier
 // that still hold what the trainer last wrote are kept.
 void find_classes() noexcept;
-// Ends the running search, which has nothing left to find: the level whose memory it reads is being left.
-// What it found is dropped, and class_searches does not count it.
+// Leaving the level stops the worker and discards even results waiting for the client.
+// Writes stay suspended until the next search.
 void stop_finding_classes() noexcept;
 bool finding_classes() noexcept;
 // How long the running search has taken, in ms (0: none is running).
 std::uint64_t class_search_ms() noexcept;
-// How many searches have finished (0: none yet).
+// How many searches the client has accepted (0: none yet).
 std::uint64_t class_searches() noexcept;
 // A number that changes when a search finds something it did not know (or loses something).
 std::uint64_t class_search_found() noexcept;
@@ -50,18 +50,18 @@ float class_value_wanted(const char *key, const char *field) noexcept;
 // Whether anything is wanted that is not the game's own (a field, or the flip speed): until
 // then there is nothing to write and no reason to search.
 bool classes_wanted() noexcept;
-// Writes the wanted values into every copy found; call each tick. Returns the fields written.
+// Takes a finished search and writes the wanted values. Call on the client each tick in play. Returns the fields written.
 std::size_t apply_classes() noexcept;
 // Call each tick (it acts once a second): writes again what the game has put back to its own
 // numbers. True when something wanted has nowhere left to go, so a new search is due.
-bool refresh_classes(std::uint64_t now) noexcept;
+// flip_live means the current skater's flip state could actually be read.
+bool refresh_classes(std::uint64_t now, bool flip_live = false) noexcept;
 std::string classes_summary();
 // Board flip trick speed. The game's flip trick tuning is a class of eight curves and no numbers
-// (speed against the flick, against the ollie...); the search finds it as eight curve references
-// in a row and apply_classes multiplies the outputs of its four speed curves by this.
+// (speed against the flick, against the ollie...). The search finds eight curve references in
+// a row. Where the live state is unavailable, apply_classes scales the gesture speed curve.
 void want_flip_speed(float factor) noexcept;
-// The player has a flip speed of their own set, whether or not it is written right now (it is
-// written only while the board is in the air): the curves must be found either way.
+// A flip setting is in use. The curves are the fallback when the skater's flip state is unavailable.
 void flip_speed_in_use(bool used) noexcept;
 // The game hurries a flip trick so that it is round 1/6 s before the landing it predicts, however
 // slow the flip speed is set. `kept` false holds that rule off: the board turns as slowly as set
