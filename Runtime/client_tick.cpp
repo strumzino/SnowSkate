@@ -345,28 +345,44 @@ constexpr std::uint64_t integrated_below = 1ull << 30;
 bool integrated(const Card& card) {
     return wine_host().empty() && (card.memory < integrated_below || dingosdk::overlay::render_adapter_shares_ram());
 }
-std::optional<Budget> budget_of(const Card& card) {
+std::optional<Budget> budget_from(IDXGIAdapter3* adapter) {
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (!adapter || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) || !info.Budget) return std::nullopt;
+    return Budget{info.Budget, info.CurrentUsage, info.Budget};
+}
+// The card's adapter, when it reports a budget; the caller lets go of it.
+IDXGIAdapter3* adapter_of(const Card& card) {
     const auto module = GetModuleHandleW(L"dxgi.dll");
     using Create = HRESULT(WINAPI*)(REFIID, void**);
     const auto create = module ? reinterpret_cast<Create>(GetProcAddress(module, "CreateDXGIFactory1")) : nullptr;
     IDXGIFactory1* factory{};
-    if (!create || FAILED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) return std::nullopt;
-    std::optional<Budget> result;
+    if (!create || FAILED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) return nullptr;
+    IDXGIAdapter3* found{};
     IDXGIAdapter1* adapter{};
-    for (UINT i = 0; !result && factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+    for (UINT i = 0; !found && factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 desc{};
         IDXGIAdapter3* three{};
         if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.AdapterLuid.LowPart == card.luid.LowPart &&
             desc.AdapterLuid.HighPart == card.luid.HighPart &&
             SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&three))) && three) {
-            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-            if (SUCCEEDED(three->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget)
-                result = Budget{info.Budget, info.CurrentUsage, info.Budget};
-            three->Release();
+            if (budget_from(three)) found = three;
+            else three->Release();
         }
         adapter->Release();
     }
     factory->Release();
+    return found;
+}
+std::optional<Budget> budget_of(const Card& card) {
+    // Kept for as long as it answers: the budget is looked at in every update while a map goes (mesh_pool_while_leaving), and
+    // finding the adapter takes a new DXGI factory, made through the overlay's hook. (Client thread.)
+    static IDXGIAdapter3* adapter{};
+    auto result = budget_from(adapter);
+    if (!result) {
+        if (adapter) adapter->Release();
+        adapter = adapter_of(card);
+        result = budget_from(adapter);
+    }
     // An integrated GPU's own memory is the PC's RAM, so its budget is only what the PC has free,
     // less room for the rest of the game. 2.1.1's out-of-memory exits (the game's E_OUTOFMEMORY,
     // 3,300 reports) were mostly 8 to 16 GB PCs with RAM and page file nearly full, and integrated
@@ -1685,6 +1701,8 @@ void update_model(std::uintptr_t client, TickState& frame) {
                         : (timed_out ? "Level load timed out: " : "Level load did not complete: ") + r.last_request,
                     matched ? dingosdk::ConsoleSeverity::success : dingosdk::ConsoleSeverity::warning);
                 r.requests.finish_load();
+                // (A load that does not come has no pool to be measured or looked at: the next one made is another map's.)
+                if (!settled) mesh_pool_load.stage = mesh_pool::policy::Stage::none;
                 dingosdk::loading_screen::cancel();
             }
         }
@@ -1743,7 +1761,6 @@ void update_model(std::uintptr_t client, TickState& frame) {
     }
     {
         std::lock_guard lock(r.mutex);
-        r.requests.submitted_load();
         r.transition_seen = false;
         r.requested_from = state;
         r.arrival = {};
@@ -1775,6 +1792,9 @@ void update_model(std::uintptr_t client, TickState& frame) {
         mesh_pool_for_load(custom, request->lm_level);
     }
     submit_local(r.base, client, *request, selected_level->level_flag68);
+    // (Not before: an error on the way here ends a load the game was not asked for yet, RequestScheduler::interrupted.)
+    std::lock_guard lock(r.mutex);
+    r.requests.submitted_load();
 }
 // An error ended this update (UpdateFaults). Called on the way back to the game's own code, so nothing may get
 // out of here, though memory may be what ran out.
@@ -1789,6 +1809,7 @@ void update_failed(Runtime& r, const char* what) noexcept {
     if (!stop) {
         std::lock_guard lock(r.mutex);
         r.requests.interrupted();
+        if (!r.requests.loading()) mesh_pool_load.stage = mesh_pool::policy::Stage::none; // (as in update_model)
         return;
     }
     if (!r.observer_failed.exchange(true)) try {
