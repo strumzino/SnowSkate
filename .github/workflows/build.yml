@@ -143,6 +143,27 @@ jobs:
           -DDINGOSDK_OBJECT_DEBUG_INFO=ON
           -DDINGOSDK_BUILD_PLUGIN_TESTS=ON -DDINGOSDK_BUILD_MULTIPLAYER_TESTS=ON
 
+      # The mods' own tests are in the launcher's group. They come first, for they say the most about this branch.
+      - name: Mod tests
+        shell: pwsh
+        run: |
+          $tests = 'board_shapes', 'bundle_ref_table', 'chunk_metadata_merge', 'content_cache_install', 'content_catalogs', 'ebx_merge', 'material_declaration_refresh', 'mod_build_stamp', 'mod_manager', 'mod_materials', 'mod_merge_unshift', 'mod_music', 'mod_profiles', 'mod_store_view', 'mod_variants', 'mod_vram', 'thunderstore_package', 'variant_additions_plan'
+          cmake -S . -B build/tests -DDINGOSDK_BUILD_LAUNCHER_TESTS=ON
+          cmake --build build/tests --parallel --target @($tests | ForEach-Object { "dingosdk_${_}_tests" }) -- -k 0 2>&1 | Tee-Object build.log
+          $failed = $LASTEXITCODE
+          if (-not $failed) {
+            ctest --test-dir build/tests --output-on-failure -R "^(launcher_)?($($tests -join '|'))$" 2>&1 | Tee-Object test.log
+            $failed = $LASTEXITCODE
+          }
+          cmake -S . -B build/tests -DDINGOSDK_BUILD_LAUNCHER_TESTS=OFF
+          if ($failed) {
+            # (A run's log can only be read signed in; what went wrong is shown to everyone.)
+            $lines = Get-ChildItem build.log, test.log -ErrorAction SilentlyContinue | Select-String -Pattern '(error|warning) (C|LNK|RC|MSB)[0-9]+', 'unresolved external', 'CMake Error', 'FAIL', '\*\*\*', 'Not Run', 'No tests' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -First 70
+            "::error title=Mod tests::" + (($lines -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))
+            exit $failed
+          }
+          "::notice title=Mod tests::" + ((Select-String -Path test.log -Pattern 'Passed|tests passed' | ForEach-Object { $_.Line.Trim() }) -join '%0A').Replace('% tests', '%25 tests')
+
       - name: Build
         shell: pwsh
         run: |
