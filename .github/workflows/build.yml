@@ -65,7 +65,16 @@ jobs:
       # What ships to players, ReSkate.dll and the launcher, and the server: this branch changes how long
       # it waits for a player who loads a map.
       - name: Build
-        run: cmake --build build/ci --parallel --target dingosdk_runtime dingosdk_launcher dingosdk_server
+        shell: pwsh
+        run: |
+          cmake --build build/ci --parallel --target dingosdk_runtime dingosdk_launcher dingosdk_server -- -k 0 2>&1 | Tee-Object build.log
+          $failed = $LASTEXITCODE
+          if ($failed) {
+            # (A run's log can only be read signed in; what went wrong is shown to everyone.)
+            $lines = Select-String -Path build.log -Pattern '(error|warning) (C|LNK|RC|MSB)[0-9]+', 'unresolved external', 'CMake Error' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -First 70
+            "::error title=Compiler::" + (($lines -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))
+            exit $failed
+          }
 
       - name: Cache statistics
         if: always()
@@ -135,10 +144,28 @@ jobs:
           -DDINGOSDK_BUILD_PLUGIN_TESTS=ON -DDINGOSDK_BUILD_MULTIPLAYER_TESTS=ON
 
       - name: Build
-        run: cmake --build build/tests --parallel
+        shell: pwsh
+        run: |
+          cmake --build build/tests --parallel -- -k 0 2>&1 | Tee-Object build.log
+          $failed = $LASTEXITCODE
+          if ($failed) {
+            # (A run's log can only be read signed in; what went wrong is shown to everyone.)
+            $lines = Select-String -Path build.log -Pattern '(error|warning) (C|LNK|RC|MSB)[0-9]+', 'unresolved external', 'CMake Error' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -First 70
+            "::error title=Compiler::" + (($lines -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))
+            exit $failed
+          }
 
       - name: Test
-        run: ctest --test-dir build/tests --output-on-failure
+        shell: pwsh
+        run: |
+          ctest --test-dir build/tests --output-on-failure 2>&1 | Tee-Object test.log
+          $failed = $LASTEXITCODE
+          if ($failed) {
+            # (A run's log can only be read signed in; what went wrong is shown to everyone.)
+            $lines = Select-String -Path test.log -Pattern 'FAIL', '\*\*\*', 'ssertion', 'Not Run' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -First 70
+            "::error title=Tests::" + (($lines -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))
+            exit $failed
+          }
 
       # The trainer's own group also holds tests that read the game's data, so only the ones that do not are built.
       - name: Trainer tests
