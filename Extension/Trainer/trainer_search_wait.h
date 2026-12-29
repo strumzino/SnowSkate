@@ -32,4 +32,34 @@ struct SearchWait {
     std::uint64_t before{}, at_end{}, ended_at{}, wait{shortest_ms};
     bool running{};
 };
+
+// A map can be missing the same tuning object for good. Searches for it can wait minutes,
+// but a respawn can bring new copies even when every old address is still there. Give repeated
+// respawns their own wait, and let a single walk serve both requests.
+struct SearchSchedule {
+    SearchWait missing, skater;
+    bool lost{}, respawn{};
+
+    // A missing object is reported again each second while it is missing. A new skater is
+    // reported only once. The next walk covers all skaters seen before it actually starts.
+    void observe(bool missing_now, bool new_skater) noexcept {
+        lost = missing_now;
+        respawn = respawn || new_skater;
+    }
+    void started() noexcept { lost = respawn = false; }
+    bool pending() const noexcept { return lost || respawn || missing.running || skater.running; }
+
+    // Called once the current search (including any retries) is over.
+    bool due(std::uint64_t now, std::uint64_t known) noexcept {
+        missing.ended(now, known);
+        skater.ended(now, known);
+        if (now < std::max(missing.ended_at, skater.ended_at) + SearchWait::shortest_ms) return false;
+        const bool for_missing = lost && missing.over(now, known);
+        const bool for_skater = respawn && skater.over(now, known);
+        if (!for_missing && !for_skater) return false;
+        if (for_missing) missing.asked(known);
+        if (for_skater) skater.asked(known);
+        return true;
+    }
+};
 } // namespace dingosdk::trainer

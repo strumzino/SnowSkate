@@ -149,25 +149,37 @@ int main() {
                 for (float gone = 0.0f; gone < seconds; gone += frame) {
                     clock.step(meshes, 1.0f, frame);
                     black += frame;
-                    if (stuck(clock.still(), stuck_for, true, Ground::unknown)) return true;
+                    if (stuck(clock.still(), stuck_for, meshes, true, Ground::unknown)) return true;
                 }
                 return false;
             };
             check(!wait(0.1f, 2.0f) && !wait(0.3f, 2.0f), "while the meshes come in the wait goes on");
             check(!wait(0.5f, 9.0f), "a pause is not the end of the loading");
             check(wait(0.5f, 60.0f) && black < 15.0f, "meshes that stay at half do not hold the screen for the game's whole minute");
-            check(!stuck(clock.still(), long_stuck_for, true, Ground::unknown), "a map with a longer limit is given longer");
-            check(!stuck(60.0f, stuck_for, false, Ground::unknown), "without the map's sections, or with another part behind, the wait goes on");
-            check(!stuck(60.0f, stuck_for, true, Ground::missing) && stuck(60.0f, stuck_for, true, Ground::there),
+            check(!stuck(clock.still(), long_stuck_for, 0.5f, true, Ground::unknown), "a map with a longer limit is given longer");
+            check(!stuck(60.0f, stuck_for, 0.5f, false, Ground::unknown), "without the map's sections, or with another part behind, the wait goes on");
+            check(!stuck(60.0f, stuck_for, 0.5f, true, Ground::missing) && stuck(60.0f, stuck_for, 0.5f, true, Ground::there),
                   "so it does for a spot with no ground yet");
+            clock.reset();
+            check(!wait(0.0f, 60.0f), "a disk that has not come to the first of the meshes: nothing to see yet, the wait goes on");
+            check(!stuck(60.0f, stuck_for, 0.09f, true, Ground::there) && !stuck(60.0f, long_stuck_for, 0.09f, true, Ground::unknown),
+                  "nor with hardly any of them in");
+            check(stuck(60.0f, stuck_for, 0.1f, true, Ground::unknown) && !stuck(60.0f, stuck_for, std::nanf(""), true, Ground::unknown),
+                  "a tenth of them is enough, a share that is no number is not");
             clock.reset();
             float meshes{};
             bool ended{};
             for (int i = 0; i < 1600; ++i) {
                 clock.step(meshes += 0.0005f, 1.0f, frame);
-                ended = ended || stuck(clock.still(), stuck_for, true, Ground::unknown);
+                ended = ended || stuck(clock.still(), stuck_for, meshes, true, Ground::unknown);
             }
             check(!ended, "a slow PC that needs minutes for the meshes keeps its time");
+            clock.reset();
+            clock.step(0.1f, 1.0f, frame);
+            for (int i = 1; i <= 10; ++i) clock.step(0.1f + 0.0019f * static_cast<float>(i), 1.0f, 1.0f);
+            check(stuck(clock.still(), stuck_for, 0.119f, true, Ground::unknown), "less than two percentage points can count as a stall");
+            clock.step(0.121f, 1.0f, frame);
+            check(clock.still() == 0.0f, "more than two percentage points starts the clock again");
         }
         std::puts("load wait tests passed");
         return 0;
