@@ -18,6 +18,8 @@
 #include "Engine/Vfs/board_shape_names.h"
 #include "Engine/Vfs/board_shapes.h"
 #include "Engine/Vfs/mod_catalog.h"
+#include "Engine/Vfs/mod_item_sources.h"
+#include "Engine/Vfs/mod_materials.h"
 #include "Engine/Vfs/mod_merge.h"
 #include "Engine/Vfs/mod_merge_internal.h"
 #include "Engine/Vfs/native_db.h"
@@ -772,6 +774,25 @@ void chosen() {
     in_game.mods.pop_back();
     mods::board_shapes_are(in_game);
     expect(!mods::choose_board_shape("Pack", "long") && mods::choose_board_shape("Pack", "wide"), "a shape the merge left out can be chosen");
+    // A new variant can be on disk before its shape is in the game. Only an immediate request
+    // that made it through this merge should replace the existing deck.
+    in_game.variants_in_play["Pack"] = "long";
+    in_game.requested_variant = {"Pack", "long"};
+    mods::variants_applied(in_game);
+    expect(mods::variant_in_play("Pack") == "wide", "a requested deck left out of the merge displaced the old deck");
+    in_game.mods.emplace_back().name = mods::board_shape_mod(second);
+    in_game.requested_variant = {};
+    mods::variants_applied(in_game);
+    expect(mods::variant_in_play("Pack") == "wide", "a choice saved for next launch took effect during an unrelated apply");
+    in_game.requested_variant = {"SomeoneElse", "long"};
+    mods::variants_applied(in_game);
+    expect(mods::variant_in_play("Pack") == "wide", "another mod's choice changed the deck");
+    in_game.requested_variant = {"pack", "long"};
+    mods::variants_applied(in_game);
+    expect(mods::variant_in_play("Pack") == "long" && mods::board_shape_to_wear() == mods::board_shape_item(second),
+           "a newly installed deck needed a second choice after a successful apply");
+    in_game.requested_variant = {};
+    in_game.variants_in_play["Pack"] = "wide";
     mods::board_shapes_are({});
     expect(!mods::board_shapes_in_game() && !mods::board_shape_in_play("Pack"), "a shape outlives its mod");
 
@@ -805,6 +826,7 @@ bool listed(const std::vector<mods::Mod>& in, std::string_view name) {
     return std::ranges::any_of(in, [&](const auto& mod) { return mod.name == name; });
 }
 void catalogue(const fs::path& root) {
+    SetEnvironmentVariableW(L"RESKATE_DATA_ROOT", nullptr);
     SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "appdata").wstring().c_str());
     const auto folder = root / "Mods", kept_in = folder / fs::path(mods::board_shapes_folder);
     const auto stamp = "ReSkate Studio native Patch v1\nskate_sha256=" + std::string(supported_build::game_sha256) + "\n";
@@ -814,6 +836,7 @@ void catalogue(const fs::path& root) {
     };
     write(root / "Data" / "layout.toc", layout_toc("1"));
     write(folder / "Pack" / ".reskate-studio-patch", stamp);
+    write(folder / "Pack" / "manifest.json", std::string(R"({"name":"Pack","author":"Someone","version_number":"1.2.3"})"));
     pack();
     for (const auto* deck_name : {"standard", "wide"}) {
         write(folder / "Pack" / "decks" / deck_name / "layout.toc", layout_toc("1"));
@@ -850,8 +873,21 @@ void catalogue(const fs::path& root) {
     const auto shape_mods = [&] { return std::ranges::count_if(catalog.mods, [](const auto& mod) { return mods::is_board_shape_mod(mod.name); }); };
     expect(shape_mods() == 2 && mods::is_board_shape_mod(catalog.mods.back().name) && mods::is_board_shape_mod(catalog.mods[catalog.mods.size() - 2].name),
            "the shapes are not mods of their own below the others");
+    expect(std::ranges::all_of(catalog.mods, [](const auto& mod) { return !mods::is_board_shape_mod(mod.name) || (mod.author == "Someone" && mod.version == "1.2.3"); }),
+           "a shape's items do not say whose they are and which version");
     expect(std::ranges::find(catalog.set_aside, std::string("Pack#wide")) != catalog.set_aside.end(), "a variant that is a shape waits to be applied");
     expect(catalog.variants_in_play["Pack"] == "wide", "with nothing chosen, the board has not the first of the order");
+
+    // A pack can be left out after its decks have been made. Its own layout is for another
+    // build here, even though both variants are for the installed game.
+    write(folder / "Pack" / "layout.toc", layout_toc("2"));
+    catalog = mods::load_catalog(root, {}, false);
+    mods::variants_applied(catalog);
+    expect(listed(catalog.excluded, "Pack") && !listed(catalog.mods, "Pack") && shape_mods() == 0 &&
+               catalog.board_shapes.empty() && mods::variant_in_play("Pack").empty() && mods::board_shape_to_wear().empty(),
+           "the decks of a pack for another build still load");
+    fs::remove(folder / "Pack" / "layout.toc");
+
     expect(mods::save_variant("Pack", "standard"), "a choice was not kept");
     // The items a player left out of the mod are left out of its shapes.
     expect(mods::save_items_left_out("Pack", {"own_pack_wheels"}), "what is left out was not kept");
@@ -859,6 +895,63 @@ void catalogue(const fs::path& root) {
     expect(catalog.variants_in_play["Pack"] == "standard" && catalog.board_shapes.size() == 2, "the choice is not the board's");
     expect(shape_mods() == 2 && std::ranges::all_of(catalog.mods, [](const auto& mod) { return mod.items_off.empty() == (mod.name == "OtherDeck"); }),
            "an item left out of a mod is still in its shapes, or is out of another mod");
+
+    // Two names for the same shape, both selectable, take up one shape's worth of video memory.
+    const auto pack_entry = std::ranges::find(catalog.mods, "Pack", &mods::Mod::name);
+    expect(pack_entry != catalog.mods.end(), "the owner of the shapes is missing");
+    if (pack_entry == catalog.mods.end() || catalog.board_shapes.size() != 2) return;
+    const auto owner = *pack_entry;
+    const auto parts = catalog.inactive;
+    const auto alias = catalog.board_shapes[1].directory / "shape.txt";
+    const auto original = lines_of(alias);
+    const auto first_id = catalog.board_shapes[0].id;
+    // A live merge can lose the owner on a retry. One shape also belongs to another pack.
+    {
+        auto retry = catalog;
+        retry.board_shapes.push_back({"Pack", "plain", "", {}});
+        retry.board_shapes.push_back({"OtherDeck", "shared", first_id, "other"});
+        retry.variants_in_play["OtherDeck"] = "shared";
+        retry.excluded.push_back(owner);
+        std::erase_if(retry.mods, [](const auto& mod) { return mod.name == "Pack"; });
+        mods::reconcile_variant_additions(retry);
+        mods::variants_applied(retry);
+        const auto shared = std::ranges::find(retry.mods, mods::board_shape_mod(first_id), &mods::Mod::name);
+        expect(shared != retry.mods.end() && shared->directory == "other" && shared->items_off.empty() &&
+                   !listed(retry.mods, mods::board_shape_mod(catalog.board_shapes[1].id)) &&
+                   retry.board_shapes.size() == 1 && retry.board_shapes.front().owner == "OtherDeck" &&
+                   mods::variant_in_play("Pack").empty() && !mods::choose_board_shape("Pack", "plain") &&
+                   mods::choose_board_shape("OtherDeck", "shared") && mods::board_shape_to_wear() == mods::board_shape_item(first_id),
+               "a retry lost a shared deck or kept a left-out pack's choices");
+        mods::variants_applied({});
+    }
+    write(alias, original.at(0) + "\nshape\n" + first_id + "\n" + original.at(3) + "\n");
+    catalog = mods::load_catalog(root, {}, false);
+    expect(catalog.board_shapes.size() == 2 && shape_mods() == 1 && mods::kept_board_shapes(root, owner, parts).size() == 1,
+           "an alias was lost from the chooser or counted twice in video memory");
+    write(alias, original.at(0) + "\nshape\n" + original.at(2) + "\n" + original.at(3) + "\n");
+
+    // The item and its shader input must still belong to the same active source. Even the other
+    // variant, without a declaration, cannot be loaded alongside it as a shape.
+    const auto material = folder / "Pack" / "decks" / "standard" / "reskate-materials.json";
+    write(material, R"({"schema":1,"materials":[{"part":"deck","items":["Own_Pack_Deck"],"parameters":[{"guid":"1af346775c032d5b59ff5e88010069b6","type":"colour","default":[1,0,0]}]}]})");
+    catalog = mods::load_catalog(root, {}, false);
+    expect(catalog.board_shapes.empty() && listed(catalog.mods, "Pack#standard") && !listed(catalog.mods, "Pack#wide") &&
+               std::ranges::any_of(catalog.notes, [](const auto& note) { return note.find("reskate-materials.json") != std::string::npos; }),
+           "a pack with declared inputs did not explain its fallback to one variant");
+    mods::variants_applied(catalog);
+    const auto sources = mods::active_mod_sources();
+    const auto source = std::ranges::find(sources, material.parent_path(), &mods::ModSource::directory);
+    expect(source != sources.end(), "the variant's material file is no longer active");
+    if (source != sources.end()) {
+        const auto declarations = mods::parse_material_declarations(source->name, lines_of(source->directory / material.filename()).at(0));
+        mods::ItemSource item;
+        item.mod = "Pack#standard";
+        item.keys = {"own_pack_deck"};
+        expect(declarations.size() == 1 && declarations.front().parameters.size() == 1 &&
+                   declarations.front().mod == mods::item_source_owner({item}, declarations.front().items.at(0)),
+               "the variant's declared input lost its item owner");
+    }
+    fs::remove(material);
 
     // A mod that takes what others add to its variants needs the one in play in place, and one made for another build of the
     // game has nothing the merge can take.

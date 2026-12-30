@@ -1,5 +1,7 @@
 #include "board_loader_script.h"
+#include "Engine/Core/Text/ascii.h"
 #include "Engine/Vfs/board_shape_names.h"
+#include <algorithm>
 
 namespace dingosdk::board_loader_script {
 namespace {
@@ -66,6 +68,29 @@ std::string filled(std::string text, std::string_view mark, std::string_view wit
     return text;
 }
 } // namespace
+
+std::optional<bool> probe(std::string_view prefix, std::string_view name) noexcept {
+    if (prefix.starts_with(opening) || prefix.starts_with('\x1b')) return false;
+    if (name.starts_with('@') || name.starts_with('=')) name.remove_prefix(1);
+    const auto slash = name.find_last_of("/\\");
+    if (slash != std::string_view::npos) name.remove_prefix(slash + 1);
+    const auto lower = [](char c) { return ascii_lower(c); };
+    if (std::ranges::equal(name, std::string_view("skateboardloader.lua"), {}, lower)) return true;
+    if (prefix.find("CommonDeck") != std::string_view::npos || prefix.find("CommonWheel") != std::string_view::npos) return true;
+    // A mod's loader can have any name or none. Other named loaders also define
+    // loadAsset, so that alone is not enough to read an entire file.
+    const bool named = name.size() >= 4 && std::ranges::equal(name.substr(name.size() - 4), std::string_view(".lua"), {}, lower);
+    if (!named && (prefix.find("loadAsset") != std::string_view::npos || prefix.find("local loader") != std::string_view::npos ||
+                   prefix.find("function loader") != std::string_view::npos)) return true;
+    // Leave simple return chunks and other files' bare function declarations to Lua.
+    // A partial token, comments or module setup may precede the first board name.
+    const auto begin = prefix.find_first_not_of(" \t\r\n");
+    if (begin != std::string_view::npos) {
+        const auto start = prefix.substr(begin);
+        if (start.starts_with("return ") || (named && start.starts_with("function "))) return false;
+    }
+    return std::nullopt;
+}
 
 bool recognise(std::string_view text) noexcept {
     return text.find("CommonDeck") != std::string_view::npos && text.find("CommonWheel") != std::string_view::npos &&

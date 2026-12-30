@@ -4,6 +4,7 @@
 #include "Engine/Game/Build/20260929/lua_natives.h"
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -35,55 +36,35 @@ inline const char *nothing_more(void *, void *, std::uint64_t *size) noexcept {
     return nullptr;
 }
 
-// Reads the rest of a script whose first piece is `first`, and gives the parser what `rewrite` makes of it. `rewrite`
-// keeps what it returns for as long as the game runs. Where it cannot (it throws, or returns nothing) the parser gets the
-// script as it was, and this returns false.
-//
-// The game's own code called this, and an exception of ours that reached it would end the game: what is ours is caught
-// here. Its reader is called outside of that, because a Lua error it raises has to reach Lua. (Thrown or jumped, x64
-// Windows unwinds what is here on the way.)
-template <class Rewrite> bool replace(void *state, Input &input, std::string_view first, const Rewrite &rewrite) {
-    std::string whole;
-    const auto keep = [&whole](const char *piece, std::uint64_t size) noexcept {
-        if (size > longest_text - whole.size()) return false;
-        try {
-            whole.append(piece, static_cast<std::size_t>(size));
-            return true;
-        } catch (...) {
-            return false;
-        }
-    };
-    if (!keep(first.data(), first.size())) return false; // (nothing else was read: the parser reads on by itself)
-    bool read{};
-    for (;;) {
-        std::uint64_t size{};
-        const char *piece = input.reader(state, input.data, &size);
-        read = !piece || !size;
-        if (read || !keep(piece, size)) break;
-    }
-    input.reader = &nothing_more;
-    std::string_view text;
-    if (read) { // (else there is no memory for the rest: Lua gets what there is, and says that it breaks off)
-        try {
-            text = rewrite(std::as_const(whole));
-        } catch (...) {}
-    }
-    const bool rewritten = !text.empty() && text.size() <= longest_text;
-    if (!rewritten) {
-        thread_local std::string unchanged; // the parser reads it right after this
-        unchanged = std::move(whole);
-        text = unchanged;
-    }
-    input.text = text.data();
-    input.left = static_cast<std::uint32_t>(text.size());
-    return rewritten;
-}
+// One per call of f_parser. It must outlive the call to the original parser, even if a reader
+// starts a nested compilation on this thread.
+struct Buffer {
+    std::string original;
+    Input *input{};
+    Reader reader{};
+    void *data{};
+    std::string_view pending;
 
-// `parser` is what the game's f_parser is given. `trusted(reader)` says whether that is a function of the game's, and
-// `wanted(text)` whether `rewrite` is to have the script, by its first piece. Anything that is not laid out as above is
-// left alone. True when the parser was given what `rewrite` made. Only what the game's reader raises comes out of this.
-template <class Trusted, class Wanted, class Rewrite>
-bool read_ahead(void *state, void *parser, const Trusted &trusted, const Wanted &wanted, const Rewrite &rewrite) {
+    // The reader owns the last piece until its next call. Replay that piece once, without
+    // allocating or asking the reader for anything, then let Lua read the rest normally.
+    static const char *replay(void *, void *context, std::uint64_t *size) noexcept {
+        const auto &saved = *static_cast<const Buffer *>(context);
+        saved.input->reader = saved.reader;
+        saved.input->data = saved.data;
+        const auto count = static_cast<std::uint32_t>(saved.pending.size());
+        if (size) std::memcpy(size, &count, sizeof(count));
+        return saved.pending.data();
+    }
+};
+
+inline void append_text(std::string &text, std::string_view piece) { text.append(piece); }
+
+// A probe can reject the first piece, ask for the whole script or defer the decision
+// until 4 KiB are available. Only a complete script can be rewritten. The game's reader
+// runs outside our exception handlers so its own Lua errors still reach Lua.
+template <class Trusted, class Candidate, class Rewrite, class Append = decltype(&append_text)>
+bool read_ahead(void *state, void *parser, Buffer &saved, const Trusted &trusted, const Candidate &candidate,
+                const Rewrite &rewrite, const Append &append = &append_text) {
     Input *input{};
     Input now{};
     if (!memory::peek(reinterpret_cast<std::uintptr_t>(parser) + addr::lua_natives::parser_input_offset, input) || !input ||
@@ -93,12 +74,68 @@ bool read_ahead(void *state, void *parser, const Trusted &trusted, const Wanted 
     std::uint64_t size{};
     const char *piece = now.reader(state, now.data, &size);
     if (!piece || !size || size > longest_text) {
-        input->reader = &nothing_more; // an empty script, as its reader has just said
+        input->reader = &nothing_more;
         return false;
     }
     input->text = piece;
     input->left = static_cast<std::uint32_t>(size);
-    const std::string_view first(piece, static_cast<std::size_t>(size));
-    return wanted(first) && replace(state, *input, first, rewrite);
+    auto &whole = saved.original;
+    constexpr std::size_t probe_bytes = 4096;
+    bool probing{};
+    try {
+        const std::string_view first(piece, input->left);
+        const std::optional<bool> decision = candidate(first);
+        probing = !decision.has_value();
+        if (decision == false || (probing && first.size() >= probe_bytes)) return false;
+        append(whole, first);
+    } catch (...) {
+        return false; // The first piece is still valid and the original reader is in place.
+    }
+    const auto keep = [&](std::string_view next) {
+        if (probing && whole.size() + next.size() >= probe_bytes) {
+            // This piece could be much larger than the prefix. Keep it intact for replay
+            // until we know whether the rest of the script is wanted.
+            auto prefix = whole;
+            prefix.append(next.substr(0, probe_bytes - whole.size()));
+            if (candidate(prefix) != true) return false;
+            probing = false;
+        }
+        append(whole, next);
+        return true;
+    };
+    for (;;) {
+        size = 0;
+        piece = now.reader(state, now.data, &size);
+        if (!piece || !size) break;
+        const std::string_view next(piece, static_cast<std::size_t>(size));
+        if (size <= longest_text - whole.size()) {
+            try {
+                if (keep(next)) continue;
+            } catch (...) {}
+        }
+        // The probe stopped or the append failed. Give Lua the prefix followed by this
+        // piece and the rest, even when the whole script will not fit in one 32-bit count.
+        saved.input = input;
+        saved.reader = now.reader;
+        saved.data = now.data;
+        saved.pending = next;
+        input->text = whole.data();
+        input->left = static_cast<std::uint32_t>(whole.size());
+        input->data = &saved;
+        input->reader = &Buffer::replay;
+        return false;
+    }
+    input->reader = &nothing_more;
+    input->text = whole.data();
+    input->left = static_cast<std::uint32_t>(whole.size());
+    try {
+        const std::string_view text = rewrite(std::as_const(whole));
+        if (text.empty() || text.size() > longest_text) return false;
+        input->text = text.data();
+        input->left = static_cast<std::uint32_t>(text.size());
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 } // namespace dingosdk::lua_script_input
