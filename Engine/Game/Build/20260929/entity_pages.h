@@ -8,8 +8,9 @@ namespace dingosdk::game::build::v20260929::entity_pages {
 // EntityBus TransformSpace and property-space snapshots have 128 page pointers.
 // Slot 131072 formerly indexed pointer 128, overwriting snapshot bookkeeping.
 // Enlarge the leaf pages without changing owners, snapshots, IDs or their ABI.
-// A busy multiplayer map reached slot 262,144. The page index is a shift, so the
-// next size up is four times the game's 131,072 slots for every snapshot.
+// On a busy server the map reached 248,538 slots while loading and the old limit
+// of 262,144 soon after. A shift selects the page, so the next size up gives every
+// snapshot four times the game's 131,072 slots.
 inline constexpr std::size_t page_count = 128;
 inline constexpr unsigned page_shift = 12;
 inline constexpr std::size_t page_entries = std::size_t{1} << page_shift;
