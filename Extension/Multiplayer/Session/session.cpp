@@ -22,7 +22,6 @@
 #include "Extension/Throwdowns/throwdown_relay.h"
 #include "Extension/Progression/script_natives.h"
 #include "Extension/Multiplayer/Steam/steam_social.h"
-#include "skater_hold.h"
 #include "Extension/Profile/local_profile_runtime.h"
 #include "Extension/Customization/local_customization_runtime.h"
 #include "Extension/Objects/network_object_runtime.h"
@@ -599,7 +598,10 @@ std::uint64_t far_sample_interval(const Peer &p, float distance) {
     return 0;
 }
 void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::uint64_t now) {
-    if (!world_playing(s, local)) return;
+    if (!world_playing(s, local)) {
+        s.skater_turns = {};
+        return;
+    }
     const auto view = latest_game_view();
     // ReSkate's nametags and chat bubbles: every shown player, placed above their head
     // each frame.
@@ -675,7 +677,20 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
     // Creating a player's actor (skater, skateboard and both recipes) or re-applying a
     // changed outfit is one heavy native pass. When several players arrive together
     // (joining a busy server) run one pass per frame; the others wait for later frames.
+    // A new skater also waits until the last one's outfit is loaded (SkaterTurns), and the
+    // nearest player's is made first: with one at a time a full server takes a while.
     bool native_pass{};
+    if (const auto whose = s.skater_turns.whose()) {
+        const auto *made = find_peer(s, whose);
+        if (!made || !made->visible) s.skater_turns.dropped();
+    }
+    const auto its_turn = [&](const Peer &p) {
+        if (native_pass || s.skater_turns.whose()) return false;
+        const auto distance = nearest_distance(p, local, view);
+        return std::ranges::none_of(active_peers(s), [&](const Peer &other) {
+            return &other != &p && other.waits_for_skater && nearest_distance(other, local, view) < distance;
+        });
+    };
     const auto apply_cosmetics = [&](Peer &p, bool spawned) {
         if (now - p.last_cosmetic_apply < 500000) return;
         // Plugins hiding other items puts every outfit on again, one player per frame too.
@@ -749,6 +764,8 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
         if (!p.member.id || (dedicated_host(s) && p.member.id == s.host_id))
             return;
         const bool was_visible = p.visible;
+        p.waits_for_skater = false;
+        if (p.member.id == s.skater_turns.whose()) s.skater_turns.step(remote_outfit(s.base), now);
         // A far player between samples: their skater keeps its pose; sound, the label and
         // the spectate position are still refreshed (sound events are released one per frame).
         if (was_visible && local.ready && !p.render_failed && p.far_interval && now < p.next_far_sample) {
@@ -783,11 +800,14 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
                 p.native_status = "Waiting to show the player again.";
             } else if (spawning && new_skaters_wait) {
                 p.native_status = "Waiting for the map to finish loading.";
-            } else if (spawning && native_pass) {
-                p.native_status = "Waiting for another player's skater to finish spawning.";
+                p.waits_for_skater = true;
+            } else if (spawning && !its_turn(p)) {
+                p.native_status = "Waiting for another player's skater to finish loading.";
+                p.waits_for_skater = true;
             } else if ((sampled || held) && p.shown_wanted && p.appearance.value()) {
                 if (spawning) {
                     native_pass = true;
+                    s.skater_turns.made(p.member.id, now);
                     p.applied_cosmetics = 0; // the new actor wears no recipe yet
                 }
                 const bool hidden = throwdown_relay_hides(p.member.id) || hidden_here(p.member.id);
@@ -880,6 +900,13 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
             }
         }
     });
+    const bool waiting = std::ranges::any_of(active_peers(s), &Peer::waits_for_skater);
+    if (const auto run = s.skater_turns.frame(waiting && !new_skaters_wait, now); run && run->made > 1)
+        logging::log(logging::Level::info, logging::Channel::runtime,
+                     "Multiplayer: {} players' skaters made one at a time in {:.1f} s; an outfit was loaded after {:.2f} s, "
+                     "the slowest after {:.2f} s, {} not waited for to the end; the longest frame meanwhile took {:.0f} ms.",
+                     run->made, static_cast<double>(run->took) / 1e6, static_cast<double>(run->outfits) / 1e6 / run->made,
+                     static_cast<double>(run->longest_outfit) / 1e6, run->given_up, static_cast<double>(run->longest_frame) / 1e3);
     // The local player's own lines, above their own skater, when asked for. The typing
     // preview uses the same three-second window other players see, and shows even when
     // own chat lines are hidden.
