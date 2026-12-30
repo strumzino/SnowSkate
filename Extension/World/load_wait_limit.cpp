@@ -276,34 +276,7 @@ float update_longer(Address manager, float seconds) {
     return total;
 }
 
-void update(Address manager, float seconds) {
-    original(manager, seconds);
-    if (!manager) return;
-    flow.store(manager, std::memory_order_release);
-    const auto longer = update_longer(manager, seconds);
-    bool waiting{}, ended{}, timed_out{};
-    std::uint32_t begun{}; // a bit for each holder whose wait is new
-    {
-        const Lock lock(manager);
-        for (std::size_t i = 0; i < holders.size(); ++i) {
-            const auto wait = wait_of(holders[i]);
-            const bool there = wait && listed(manager, wait) && shortened(at<float>(wait + lw::wait_limit));
-            const bool over = there && at<std::uint8_t>(wait + lw::wait_over);
-            if (over && pending[i] == wait) {
-                ended = true;
-                timed_out = timed_out || at<std::uint8_t>(wait + lw::wait_timed_out);
-            }
-            const auto now = there && !over ? wait : 0;
-            if (now && now != pending[i]) begun |= 1u << i;
-            pending[i] = now;
-            waiting = waiting || now;
-        }
-    }
-    const auto total = waited.step(waiting, seconds);
-    const auto held = (std::max)(waiting ? total : 0.0f, longer);
-    if (held > 0.0f) cover_meshes.store(meshes_loaded(), std::memory_order_relaxed);
-    cover_seconds.store(held, std::memory_order_relaxed);
-    cover_at.store(GetTickCount64(), std::memory_order_release);
+void adjust_shorter(Address manager, float seconds, float total, std::uint32_t begun, bool waiting, bool ended, bool timed_out) {
     std::optional<Destination::Point> going;
     {
         const std::lock_guard lock(destination_mutex);
@@ -334,6 +307,44 @@ void update(Address manager, float seconds) {
         }
     }
     held_at.store(any_wait(manager) ? GetTickCount64() : 0, std::memory_order_relaxed);
+}
+
+void update(Address manager, float seconds) {
+    original(manager, seconds);
+    if (!manager) return;
+    flow.store(manager, std::memory_order_release);
+    // The test uses a single read-only pass for all limits. Neither adjustment path may run.
+    const auto longer = observe_only ? 0.0f : update_longer(manager, seconds);
+    bool waiting{}, ended{}, timed_out{};
+    std::uint32_t begun{}; // a bit for each holder whose wait is new
+    {
+        const Lock lock(manager);
+        for (std::size_t i = 0; i < holders.size(); ++i) {
+            const auto wait = wait_of(holders[i]);
+            const bool there = wait && listed(manager, wait) && (observe_only || shortened(at<float>(wait + lw::wait_limit)));
+            const bool over = there && at<std::uint8_t>(wait + lw::wait_over);
+            if (over && pending[i] == wait) {
+                ended = true;
+                timed_out = timed_out || at<std::uint8_t>(wait + lw::wait_timed_out);
+            }
+            const auto now = there && !over ? wait : 0;
+            if (now && now != pending[i]) begun |= 1u << i;
+            pending[i] = now;
+            waiting = waiting || now;
+        }
+    }
+    const auto total = waited.step(waiting, seconds);
+    const auto held = (std::max)(waiting ? total : 0.0f, longer);
+    if (held > 0.0f) cover_meshes.store(meshes_loaded(), std::memory_order_relaxed);
+    cover_seconds.store(held, std::memory_order_relaxed);
+    cover_at.store(GetTickCount64(), std::memory_order_release);
+    if constexpr (observe_only) {
+        // Both holders, including long map loads, were sampled together under the lock above.
+        held_at.store(waiting ? GetTickCount64() : 0, std::memory_order_relaxed);
+        if (timed_out) note(manager, total, true);
+    } else {
+        adjust_shorter(manager, seconds, total, begun, waiting, ended, timed_out);
+    }
 }
 
 template <class Bytes> bool same(Address base, Address rva, const Bytes& expected) noexcept {
@@ -403,6 +414,9 @@ bool install(std::uintptr_t base) noexcept {
                      "Loading wait: the game's function could not be hooked; its own limits stay.");
         return false;
     }
+    if constexpr (observe_only)
+        logging::log(logging::Level::info, logging::Channel::level,
+                     "Loading wait: native waits active. Only the game ends loading waits.");
     return true;
 }
 } // namespace dingosdk::load_wait_limit

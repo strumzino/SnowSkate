@@ -7,6 +7,9 @@
 
 // How long a black screen waits for the world to load, and for how much of it (load_wait_limit.h).
 namespace dingosdk::load_wait_limit {
+// This test build keeps the loading screen and multiplayer informed, but the game alone decides
+// when a teleport or map load is ready. The shortening rules below are inactive in this build.
+inline constexpr bool observe_only = true;
 // The game's qualities: 0 none, 1 low, 2 medium, 3 high.
 inline constexpr std::uint32_t none = 0, low = 1, high = 3;
 // Seconds in front of the black screen until low is enough, and until textures are not waited for.

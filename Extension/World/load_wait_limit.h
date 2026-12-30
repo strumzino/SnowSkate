@@ -4,6 +4,9 @@
 #include <optional>
 #include <string>
 
+// This test build observes the game's waits without changing their limits or required quality.
+// The usual early exits described below are disabled (load_wait_policy.h, observe_only).
+//
 // Going back to a session marker, or leaving the replay editor, could leave the screen black for a
 // minute: the game waits there until everything round the skater is loaded at its highest quality,
 // for up to 60 s, and where one part never gets that far it waits out all of it

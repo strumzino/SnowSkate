@@ -6,6 +6,19 @@ using namespace dingosdk::load_wait_limit;
 void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 int main() {
     try {
+        // In the native wait build the screen and skater hold follow the game's signal, even past
+        // the thresholds where ReSkate would normally lower the requested quality.
+        if constexpr (observe_only) {
+            WaitClock clock;
+            SkaterHold hold;
+            for (int tick = 1; tick <= 180 * 4; ++tick) {
+                const auto elapsed = clock.step(true, 0.25f);
+                check(hold.step(true, true, true, 0.25f), "a long native wait still holds new skaters");
+                check(wants_cover(elapsed) == (tick >= 8), "the loading screen stays through the native wait");
+            }
+            check(hold.step(true, false, false, 0.25f) && !hold.step(true, false, false, 0.25f),
+                  "the native wait ended and the picture is back");
+        }
         for (const bool only_textures : {false, true}) {
             check(quality_taken(high, 0.0f, false, only_textures, false, false) == high, "a wait begins with what it asks for");
             check(quality_taken(high, 9.9f, false, only_textures, false, false) == high, "and keeps it until low is enough");
