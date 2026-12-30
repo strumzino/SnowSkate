@@ -38,10 +38,9 @@ constexpr std::array holders{Holder{lw::teleport_manager, lw::teleport_wait},
 
 // The client thread's alone: the update runs nowhere else.
 WaitClock waited;
-StallClock stall;
-StallClock shares; // the shares alone, whatever the providers answer; kept from one wait of a black screen to the next
-std::array<Address, holders.size()> pending{}; // each holder's wait while it is not over
-bool lowered{};                                // this black screen's waits took less than they asked for
+StallClock shares;
+std::array<Address, holders.size()> pending{};
+Fallback requested{};
 
 std::atomic<Address> flow{}; // the manager, once its update ran; holding() asks it too
 
@@ -90,16 +89,6 @@ bool listed(Address manager, Address wait) noexcept {
     return false;
 }
 
-// Whether one of the holders' waits is not over yet.
-bool any_wait(Address manager) noexcept {
-    const Lock lock(manager);
-    for (const auto& holder : holders) {
-        const auto wait = wait_of(holder);
-        if (wait && listed(manager, wait) && !at<std::uint8_t>(wait + lw::wait_over)) return true;
-    }
-    return false;
-}
-
 // How far a part of the world is, as the update just found it.
 std::uint32_t answer(Address manager, std::uint32_t part) noexcept {
     const auto end = at<Address>(manager + lw::answers_end);
@@ -136,43 +125,6 @@ template <class Part> void each_behind(Address manager, Part&& part) {
         const auto quality = at<std::uint32_t (*)(Address)>(table + lw::provider_quality)(provider);
         if (quality < high) part(std::string_view(at<const char* (*)(Address)>(table + lw::provider_name)(provider)), quality);
     }
-}
-
-// Whether the map's sections are in, the meshes and textures are at low or as good as that, and loading
-// stands still. A part whose share is not known may still be getting somewhere, so nothing stands still
-// while one is behind.
-bool stands_still(Address manager, float seconds) {
-    bool known = answer(manager, lw::part_sections) >= high;
-    if (known)
-        each_behind(manager, [&](std::string_view name, std::uint32_t quality) {
-            known = known && ((name == lw::mesh_provider && meshes_there(quality, meshes_loaded())) ||
-                              (name == lw::texture_provider && textures_there(quality, textures_loaded())));
-        });
-    if (known) return stall.step(meshes_loaded(), textures_loaded(), seconds);
-    stall.reset();
-    return false;
-}
-
-// Whether the map's sections are in and nothing but textures is short of low, or meshes that are all loaded.
-bool only_textures_behind(Address manager) {
-    bool only = answer(manager, lw::part_sections) >= high;
-    if (only)
-        each_behind(manager, [&](std::string_view name, std::uint32_t quality) {
-            only = only && (quality >= low || name == lw::texture_provider ||
-                            (name == lw::mesh_provider && meshes_there(quality, meshes_loaded())));
-        });
-    return only;
-}
-
-// Whether the map's sections are in and nothing but meshes and textures is short of low, whatever share of those is
-// loaded (load_wait_policy.h, stuck).
-bool only_streaming_behind(Address manager) {
-    bool only = answer(manager, lw::part_sections) >= high;
-    if (only)
-        each_behind(manager, [&](std::string_view name, std::uint32_t quality) {
-            only = only && (quality >= low || name == lw::mesh_provider || name == lw::texture_provider);
-        });
-    return only;
 }
 
 // Whether there is ground at the spot this black screen goes to. No lock of the manager's is held: the
@@ -222,129 +174,119 @@ std::string mesh_state() {
                        done(lw::mesh_forced_done), done(lw::mesh_all_done), count);
 }
 
-__declspec(noinline) void note(Address manager, float seconds, bool timed_out) noexcept {
+std::string_view reason(Fallback why) noexcept {
+    switch (why) {
+        case Fallback::grounded_teleport: return "stalled teleport with ground";
+        case Fallback::screen_limit: return "30 s screen limit";
+        default: return "none";
+    }
+}
+
+std::string percent(float share) {
+    return std::isfinite(share) ? std::format("{:.1f}%", 100.0f * share) : "unknown";
+}
+
+// Only while a wait actually holds the picture. The map's menu timer is no longer
+// watching by the time the player returns to a marker or teleports elsewhere.
+void progress(float total, Fallback why, float meshes, float textures, std::string_view details) noexcept {
     try {
-        // Nothing behind any more: it was all there just as the wait was let go.
-        const auto parts = behind(manager);
-        if (parts.empty()) return;
+        const auto at_spot = ground.ground() == Ground::there ? "yes" : ground.ground() == Ground::missing ? "no" : "unknown";
         logging::log(logging::Level::info, logging::Channel::level,
-                     "Loading wait: the screen was held for {:.1f} s, then {}; short of high: {}; ground at the spot: {}.",
-                     seconds, timed_out ? "the game's own limit ended it" : "the world was taken as it was", parts,
-                     ground.ground() == Ground::there     ? "there"
-                     : ground.ground() == Ground::missing ? "not there"
-                                                          : "not known");
+                     "Loading wait: {:.1f} s, models {}, textures {}, steady {:.1f} s, ground {}, fallback {}. Wait state: {}.",
+                     total, percent(meshes), percent(textures), shares.still(), at_spot, reason(why), details);
     } catch (...) {}
 }
 
-// The waits with a longer limit, a map's load: they keep it, but for textures alone (long_quality_taken) and for
-// loading that gets no further (stuck). Returns the seconds such a wait has held the screen, 0 while none does.
-float update_longer(Address manager, float seconds) {
-    static WaitClock held;
-    static StallClock shares_held;
-    static bool taken{};
-    bool waiting{}, ended{};
-    {
-        const Lock lock(manager);
-        for (const auto& holder : holders) {
-            const auto wait = wait_of(holder);
-            if (!wait || !listed(manager, wait) || shortened(at<float>(wait + lw::wait_limit))) continue;
-            (at<std::uint8_t>(wait + lw::wait_over) ? ended : waiting) = true;
-        }
-    }
-    const auto total = held.step(waiting, seconds);
-    if (ended && taken) note(manager, total, false);
-    if (!waiting) {
-        // (A wait can also be dropped before it is over: that is forgotten with its black screen, as in update.)
-        taken = taken && !ended && total > 0.0f;
-        shares_held.reset();
-        return 0.0f;
-    }
-    const auto meshes = meshes_loaded();
-    shares_held.step(meshes, textures_loaded(), seconds);
-    const auto stopped = stuck(shares_held.still(), long_stuck_for, meshes, only_streaming_behind(manager), Ground::unknown);
-    if (total < long_textures_can_wait && !stopped) return total;
-    const auto only_textures = only_textures_behind(manager);
+// As in the game's update, only a listed wait is live. A provider or ground check
+// can run other code, so recheck the holder and its wait after taking the lock again.
+bool release_screen(Address manager) noexcept {
     const Lock lock(manager);
-    for (const auto& holder : holders) {
-        const auto wait = wait_of(holder);
-        if (!wait || !listed(manager, wait) || shortened(at<float>(wait + lw::wait_limit))) continue;
+    bool changed{};
+    for (std::size_t i = 0; i < holders.size(); ++i) {
+        const auto wait = pending[i];
+        if (!wait || wait_of(holders[i]) != wait || !listed(manager, wait) || at<std::uint8_t>(wait + lw::wait_over)) continue;
         auto& quality = at<std::uint32_t>(wait + lw::wait_quality);
-        const auto now = stopped ? none : long_quality_taken(quality, total, only_textures);
-        taken = taken || now < quality;
-        quality = now;
+        if (quality == none) continue;
+        quality = none; // The game itself completes the wait on its next update.
+        changed = true;
     }
-    return total;
-}
-
-void adjust_shorter(Address manager, float seconds, float total, std::uint32_t begun, bool waiting, bool ended, bool timed_out) {
-    std::optional<Destination::Point> going;
-    {
-        const std::lock_guard lock(destination_mutex);
-        going = destination.step(begun, waiting, total <= 0.0f, GetTickCount64());
-    }
-    if (ended && (lowered || timed_out)) note(manager, total, timed_out);
-    if (waiting || !going) look_for_ground(going);
-    if (ended || total <= 0.0f) lowered = false;
-    if (begun || !waiting) stall.reset();
-    if (total <= 0.0f) shares.reset();
-    if (waiting) {
-        const auto there = stands_still(manager, seconds);
-        const auto meshes = meshes_loaded();
-        const auto still = shares.step(meshes, textures_loaded(), seconds);
-        const auto stopped = stuck(shares.still(), stuck_for, meshes, only_streaming_behind(manager), ground.ground());
-        const auto stalled = there || stopped;
-        const auto grounded = ground.ground() == Ground::there;
-        const auto only_textures = total >= textures_can_wait && only_textures_behind(manager);
-        // The providers take locks of their own, so they are asked without this one.
-        const Lock lock(manager);
-        for (const auto wait : pending) {
-            if (!wait || !listed(manager, wait)) continue;
-            // The next update ends the wait if the world is that far.
-            auto& quality = at<std::uint32_t>(wait + lw::wait_quality);
-            const auto taken = quality_taken(quality, total, stalled, only_textures, grounded, still);
-            lowered = lowered || taken < quality;
-            quality = taken;
-        }
-    }
-    held_at.store(any_wait(manager) ? GetTickCount64() : 0, std::memory_order_relaxed);
+    return changed;
 }
 
 void update(Address manager, float seconds) {
     original(manager, seconds);
     if (!manager) return;
-    flow.store(manager, std::memory_order_release);
-    // The test uses a single read-only pass for all limits. Neither adjustment path may run.
-    const auto longer = observe_only ? 0.0f : update_longer(manager, seconds);
-    bool waiting{}, ended{}, timed_out{};
-    std::uint32_t begun{}; // a bit for each holder whose wait is new
+    const auto now = GetTickCount64();
+    if (flow.exchange(manager, std::memory_order_acq_rel) != manager) {
+        pending = {};
+        waited = {};
+        shares.reset();
+        ground = {};
+        requested = Fallback::none_needed;
+    }
+    std::uint32_t active{}, begun{};
+    bool was_waiting{}, timed_out{}, asks_for_quality{};
     {
         const Lock lock(manager);
         for (std::size_t i = 0; i < holders.size(); ++i) {
             const auto wait = wait_of(holders[i]);
-            const bool there = wait && listed(manager, wait) && (observe_only || shortened(at<float>(wait + lw::wait_limit)));
+            const bool there = wait && listed(manager, wait);
             const bool over = there && at<std::uint8_t>(wait + lw::wait_over);
-            if (over && pending[i] == wait) {
-                ended = true;
-                timed_out = timed_out || at<std::uint8_t>(wait + lw::wait_timed_out);
+            was_waiting = was_waiting || pending[i] != 0;
+            if (over && pending[i] == wait && at<std::uint8_t>(wait + lw::wait_timed_out)) timed_out = true;
+            const auto current = there && !over ? wait : 0;
+            if (current) {
+                asks_for_quality = asks_for_quality || at<std::uint32_t>(wait + lw::wait_quality) != none;
+                active |= 1u << i;
+                if (current != pending[i]) begun |= 1u << i;
             }
-            const auto now = there && !over ? wait : 0;
-            if (now && now != pending[i]) begun |= 1u << i;
-            pending[i] = now;
-            waiting = waiting || now;
+            pending[i] = current;
         }
     }
-    const auto total = waited.step(waiting, seconds);
-    const auto held = (std::max)(waiting ? total : 0.0f, longer);
-    if (held > 0.0f) cover_meshes.store(meshes_loaded(), std::memory_order_relaxed);
-    cover_seconds.store(held, std::memory_order_relaxed);
-    cover_at.store(GetTickCount64(), std::memory_order_release);
-    if constexpr (observe_only) {
-        // Both holders, including long map loads, were sampled together under the lock above.
-        held_at.store(waiting ? GetTickCount64() : 0, std::memory_order_relaxed);
-        if (timed_out) note(manager, total, true);
-    } else {
-        adjust_shorter(manager, seconds, total, begun, waiting, ended, timed_out);
+
+    const bool waiting = active != 0;
+    const auto previous = waited.elapsed(now);
+    const auto sample_time = was_waiting ? waited.since_sample(now) : 0.0f;
+    const bool fresh = waited.step(active, begun, now);
+    if (was_waiting && (!waiting || fresh)) {
+        if (previous >= cover_after || timed_out || requested != Fallback::none_needed)
+            logging::log(logging::Level::info, logging::Channel::level,
+                         "Loading wait: ended after {:.1f} s, fallback {}, native timeout {}.",
+                         previous, reason(requested), timed_out ? "yes" : "no");
+        requested = Fallback::none_needed;
     }
+    const auto total = waited.elapsed(now);
+    const auto meshes = waiting ? meshes_loaded() : not_known;
+    held_at.store(waiting ? now : 0, std::memory_order_relaxed);
+    cover_meshes.store(meshes, std::memory_order_relaxed);
+    cover_seconds.store(waiting ? total : 0.0f, std::memory_order_relaxed);
+    cover_at.store(now, std::memory_order_release);
+    if (!waiting) return;
+
+    if (fresh) {
+        shares.reset();
+        ground = {};
+    }
+    std::optional<Destination::Point> going;
+    {
+        const std::lock_guard lock(destination_mutex);
+        going = destination.step(begun, true, fresh, now);
+    }
+    const auto textures = textures_loaded();
+    const bool still = shares.step(meshes, textures, sample_time);
+    if (total >= teleport_after) look_for_ground(going);
+    const auto why = fallback(total, ground.ground(), still);
+    const bool release = asks_for_quality && why != Fallback::none_needed;
+    const bool report = waited.report_due() || (release && requested != why);
+    if (!report && !release) return;
+
+    // Capture the requested quality before changing it. A failed diagnostic must not block the fallback.
+    std::string details;
+    if (report) {
+        try { details = holding(); } catch (...) {}
+    }
+    if (release && release_screen(manager)) requested = why;
+    if (report) progress(total, requested, meshes, textures, details);
 }
 
 template <class Bytes> bool same(Address base, Address rva, const Bytes& expected) noexcept {
@@ -367,8 +309,10 @@ std::string holding() {
         for (std::size_t i = 0; i < holders.size(); ++i) {
             const auto wait = wait_of(holders[i]);
             if (!wait || !listed(manager, wait)) continue;
-            text += std::format("{}{} waits for {} for up to {:.0f} s{}", text.empty() ? "" : ", ", i ? "the picture" : "the teleport",
-                                quality_name(at<std::uint32_t>(wait + lw::wait_quality)), at<float>(wait + lw::wait_limit),
+            const auto limit = at<float>(wait + lw::wait_limit);
+            text += std::format("{}{} waits for {}{}{}", text.empty() ? "" : ", ", i ? "the picture" : "the teleport",
+                                quality_name(at<std::uint32_t>(wait + lw::wait_quality)),
+                                limit > 0.0f ? std::format(" for up to {:.0f} s", limit) : " without a native limit",
                                 at<std::uint8_t>(wait + lw::wait_over) ? " (over)" : "");
         }
         if (text.empty()) text = "neither the teleport nor the picture waits";
@@ -414,9 +358,9 @@ bool install(std::uintptr_t base) noexcept {
                      "Loading wait: the game's function could not be hooked; its own limits stay.");
         return false;
     }
-    if constexpr (observe_only)
-        logging::log(logging::Level::info, logging::Channel::level,
-                     "Loading wait: native waits active. Only the game ends loading waits.");
+    logging::log(logging::Level::info, logging::Channel::level,
+                 "Loading wait: stalled teleport fallback after {:.0f} s with ground and {:.0f} s steady. "
+                 "General screen limit {:.0f} s.", teleport_after, StallClock::still_for, screen_limit);
     return true;
 }
 } // namespace dingosdk::load_wait_limit
