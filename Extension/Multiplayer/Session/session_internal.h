@@ -425,7 +425,7 @@ inline void trim_slots(Session &s) {
 // Runs fn(peer) for each slot below used_slots with that slot selected for the native adapters.
 template <class F> void each_active_peer(Session &s, F &&fn) {
     for (std::size_t slot = 0; slot < s.used_slots; ++slot) {
-        const PeerScope scope(slot);
+        const PeerScope scope(slot, s.peers[slot].member.id);
         fn(s.peers[slot]);
     }
 }
