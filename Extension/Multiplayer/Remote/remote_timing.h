@@ -18,7 +18,7 @@ class RemoteStep {
         const auto elapsed = now_us() - start_;
         if (elapsed > slow_render_us)
             logging::log(logging::Level::warning, logging::Channel::runtime,
-                         "Multiplayer render: slot={}, {} took {:.2f} ms.", peer_slot, step_,
+                         "Multiplayer render: player={}, slot={}, {} took {:.2f} ms.", peer_player_id, peer_slot, step_,
                          static_cast<double>(elapsed) / 1000.0);
     }
 };

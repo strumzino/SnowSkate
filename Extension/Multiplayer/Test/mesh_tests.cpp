@@ -316,7 +316,11 @@ bool show_remote(std::uintptr_t, std::uintptr_t, const NativeFrame &, const Pose
     return true;
 }
 std::string_view removal_reason;
-void remove_remote(std::uintptr_t, const char *reason) noexcept { removal_reason = reason; }
+std::uint64_t removed_player{};
+void remove_remote(std::uintptr_t, const char *reason) noexcept {
+    removal_reason = reason;
+    removed_player = peer_player_id;
+}
 void update_remote_cosmetics(std::uintptr_t, const NativeFrame &, const Appearance &, std::uint64_t, std::string &) {}
 std::uint64_t remote_pose_updates() noexcept { return 0; }
 std::uint64_t remote_board_pose_updates() noexcept { return 0; }
@@ -564,7 +568,8 @@ void skater_hold_checks() {
     tick_frame.pose.root.position[0] = 100.f;
     s.next_shown_rank = 0;
     frame(550);
-    check(!peer.visible && removal_reason == "too far" && peer.next_spawn == start + 3550000,
+    check(!peer.visible && removed_player == peer.member.id && removal_reason == "too far" &&
+          peer.next_spawn == start + 3550000,
           "Distance removal lost its reason or changed the respawn delay");
     tick_frame.pose.root.position[0] = 0.f;
     s.player_distance = distance;
@@ -576,6 +581,7 @@ void skater_hold_checks() {
     check(peer.visible && removal_reason.empty(), "A held pose caused an early removal");
     frame(8001);
     check(!peer.visible && removal_reason == "no pose data", "Expired poses lost their removal reason");
+    check(!peer_player_id, "Player ID leaked out of the render pass");
     stop(s, "Skater checks complete");
     tick_frame = {};
     std::cout << "Skaters: nobody new behind a black screen, and everyone after it passed.\n";

@@ -78,7 +78,7 @@ unsigned player_count(const Session &s) {
 }
 void reset_peer(Session &s, std::size_t slot) {
     remove_remote_network_objects(s.peers[slot].member.id, s.peers[slot].member.epoch);
-    const PeerScope scope(slot);
+    const PeerScope scope(slot, s.peers[slot].member.id);
     update_player_ui(s.base, nullptr, {});
     remove_remote(s.base, "peer reset");
     s.peers[slot] = {};
@@ -829,7 +829,7 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
                                         now);
                 if (p.visible && hidden && (!was_visible || !p.render_hidden))
                     logging::log(logging::Level::info, logging::Channel::runtime,
-                                 "Multiplayer: remote skater hidden, slot={} (actor kept).", peer_slot);
+                                 "Multiplayer: remote skater hidden, player={}, slot={} (actor kept).", p.member.id, peer_slot);
                 p.render_hidden = p.visible && hidden;
                 if (p.visible && hidden) {
                     // Keeps the actor and its cosmetics; no sound, nametag or spectate position.
