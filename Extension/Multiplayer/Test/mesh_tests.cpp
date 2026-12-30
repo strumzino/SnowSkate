@@ -79,6 +79,13 @@ void enforce(std::uintptr_t, std::uintptr_t, std::span<const std::uint8_t>) noex
 void release(std::uintptr_t) noexcept {}
 std::string status() { return {}; }
 }
+// What the log says of the game's streaming and entity slots with others about.
+namespace dingosdk {
+void count_entity_slots() noexcept {}
+namespace load_wait_limit {
+std::string streaming() { return "streaming not known"; }
+}
+}
 namespace dingosdk::profile_runtime {
 void install_script_error_log(std::uintptr_t) noexcept {}
 void install_board_wear_hold(std::uintptr_t) noexcept {}
@@ -331,6 +338,7 @@ std::optional<SkaterModels> remote_models(std::uintptr_t, bool names) noexcept {
     ++(names ? actor.said : actor.looks);
     return actor.models;
 }
+std::optional<SkaterModels> remote_board_models(std::uintptr_t) noexcept { return {}; }
 bool remote_skater_matches(const NativeFrame &local) noexcept {
     const auto &actor = actors.current();
     return actor.skater && actor.local == local.entity;
