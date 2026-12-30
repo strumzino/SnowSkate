@@ -250,6 +250,9 @@ if(DINGOSDK_BUILD_MULTIPLAYER_TESTS)
     add_executable(dingosdk_word_filter_tests Engine/Core/Text/Test/word_filter_tests.cpp)
     target_link_libraries(dingosdk_word_filter_tests PRIVATE dingosdk_word_filter)
     add_test(NAME word_filter COMMAND dingosdk_word_filter_tests)
+    add_executable(dingosdk_log_file_writer_tests Engine/Core/Log/Test/file_writer_tests.cpp)
+    target_include_directories(dingosdk_log_file_writer_tests PRIVATE "${PROJECT_SOURCE_DIR}")
+    add_test(NAME log_file_writer COMMAND dingosdk_log_file_writer_tests)
     add_executable(dingosdk_multiplayer_bandwidth_tests
         Extension/Multiplayer/Test/bandwidth_tests.cpp Extension/Multiplayer/Net/protocol.cpp Extension/Multiplayer/Remote/playback_buffers.cpp
         Extension/Multiplayer/Net/wire_codec.cpp Extension/Multiplayer/Net/delta_codec.cpp)
@@ -397,6 +400,10 @@ if(DINGOSDK_BUILD_MULTIPLAYER_TESTS AND WIN32)
     target_include_directories(dingosdk_local_loopback_transport_tests PRIVATE "${PROJECT_SOURCE_DIR}")
     target_link_libraries(dingosdk_local_loopback_transport_tests PRIVATE ws2_32 bcrypt)
     add_test(NAME local_loopback_transport COMMAND dingosdk_local_loopback_transport_tests)
+    add_executable(dingosdk_splitscreen_tests
+        Extension/Splitscreen/Test/splitscreen_tests.cpp)
+    target_include_directories(dingosdk_splitscreen_tests PRIVATE "${PROJECT_SOURCE_DIR}")
+    add_test(NAME splitscreen COMMAND dingosdk_splitscreen_tests)
     add_executable(dingosdk_developer_identity_tests
         Extension/Multiplayer/Test/developer_identity_tests.cpp Extension/Multiplayer/developer_identity.cpp
         Extension/Multiplayer/developer_identity_fetch.cpp Extension/Multiplayer/word_lists.cpp)

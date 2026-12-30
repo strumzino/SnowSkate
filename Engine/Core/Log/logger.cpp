@@ -1,7 +1,9 @@
 #include "logging_internal.h"
+#include "file_writer.h"
 #include "Engine/Core/Debug/crash_report.h"
 #include "Engine/Core/Debug/trace.h"
 #include "Engine/Core/Console/console_core.h"
+#include "Engine/Core/Platform/splitscreen_paths.h"
 #include "Engine/Core/Platform/wide_text.h"
 #include <spdlog/logger.h>
 #include <spdlog/sinks/base_sink.h>
@@ -12,6 +14,7 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace dingosdk::logging {
 namespace {
@@ -26,6 +29,7 @@ spdlog::level::level_enum native_level(Level level) noexcept {
     default: return spdlog::level::info;
     }
 }
+void sink_error(const std::string& error) noexcept;
 // FILE_APPEND_DATA chooses EOF for each WriteFile, including writes from the
 // launcher while the runtime is initializing. No independent buffered offsets.
 class SharedFile final : public spdlog::sinks::base_sink<std::mutex> {
@@ -41,21 +45,33 @@ public:
         file_ = CreateFileW(path.c_str(), FILE_APPEND_DATA, sharing, nullptr,
             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file_ == INVALID_HANDLE_VALUE) spdlog::throw_spdlog_ex("Cannot open ReSkate.log", GetLastError());
+        writer_.emplace([this](std::string_view text) { put(text); });
     }
-    ~SharedFile() override { if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_); }
+    ~SharedFile() override {
+        writer_.reset(); // writes what is left
+        if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
+    }
+    bool drain(std::chrono::milliseconds limit) const noexcept { return !writer_ || writer_->drain(limit); }
 private:
     void sink_it_(const spdlog::details::log_msg& message) override {
         spdlog::memory_buf_t formatted;
         formatter_->format(message, formatted);
-        DWORD written{};
-        if (!WriteFile(file_, formatted.data(), static_cast<DWORD>(formatted.size()), &written, nullptr))
-            spdlog::throw_spdlog_ex("Cannot write ReSkate.log", GetLastError());
-        if (written != formatted.size()) spdlog::throw_spdlog_ex("Incomplete write to ReSkate.log");
+        writer_->add({formatted.data(), formatted.size()});
     }
-    // WriteFile already handed each message to Windows. Avoid durable disk
-    // flushes in game hooks; crashes perform a final best-effort flush directly.
+    // On the writer's thread.
+    void put(std::string_view text) noexcept {
+        try {
+            DWORD written{};
+            if (!WriteFile(file_, text.data(), static_cast<DWORD>(text.size()), &written, nullptr))
+                sink_error(std::format("Cannot write ReSkate.log (error {})", GetLastError()));
+            else if (written != text.size()) sink_error("Incomplete write to ReSkate.log");
+        } catch (...) {}
+    }
+    // Called for every message (flush_on below), so it waits for nothing: drain() does. Avoid durable
+    // disk flushes in game hooks; crashes perform a final best-effort flush directly.
     void flush_() override {}
     HANDLE file_{INVALID_HANDLE_VALUE};
+    std::optional<FileWriter> writer_;
 };
 class WindowConsole final : public spdlog::sinks::base_sink<std::mutex> {
 public:
@@ -119,6 +135,7 @@ struct State {
     std::mutex mutex;
     std::atomic<Level> level{Level::info};
     std::atomic<bool> file_output{};
+    std::atomic<const SharedFile*> file{}; // owned by the loggers
     bool initialized{}, console{};
     Options options;
     std::vector<RepeatedMessage> repeats;
@@ -155,6 +172,10 @@ void report_repeats(State& s, RepeatedMessage& repeat) {
 }
 }
 
+bool detail::drain_file(std::chrono::milliseconds limit) noexcept {
+    const auto* file = state().file.load();
+    return !file || file->drain(limit);
+}
 bool initialize(const Options& options) noexcept {
     detail::PreserveError preserve;
     try {
@@ -173,15 +194,19 @@ bool initialize(const Options& options) noexcept {
         }
         try {
             std::filesystem::create_directories(options.directory);
-            sinks.push_back(std::make_shared<SharedFile>(options.directory / L"ReSkate.log", options.truncate_file));
+            const bool is_guest = splitscreen_paths::is_guest_process();
+            const auto log_name = is_guest ? L"ReSkate_Guest.log" : L"ReSkate.log";
+            auto file = std::make_shared<SharedFile>(options.directory / log_name, is_guest ? false : options.truncate_file);
+            s.file.store(file.get());
+            sinks.push_back(std::move(file));
             s.file_output.store(true);
         } catch (const std::exception& error) { sink_error(error.what()); }
         for (std::size_t i = 0; i < context_count; ++i) {
             auto logger = std::make_shared<spdlog::logger>(std::string(context_names[i]), sinks.begin(), sinks.end());
             logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%P:%t] %n: %v");
             logger->set_level(spdlog::level::trace);
-            // Sinks write synchronously without a logging worker. Startup messages
-            // remain readable while diagnosing a hang.
+            // Every message goes to the sinks at once. The file's own thread writes it a moment
+            // later, and goes on when the game hangs, so the messages before a hang are in it.
             logger->flush_on(spdlog::level::trace);
             logger->set_error_handler(sink_error);
             s.loggers[i] = std::move(logger);
@@ -283,6 +308,8 @@ void flush() noexcept {
         for (auto& repeat : s.repeats) report_repeats(s, repeat);
         for (const auto& logger : s.loggers) if (logger) logger->flush();
     } catch (...) {}
+    // Without the lock: others can log while this waits.
+    detail::drain_file(std::chrono::seconds(3));
 }
 void shutdown() noexcept {
     detail::PreserveError preserve;
@@ -290,6 +317,7 @@ void shutdown() noexcept {
     try {
         auto& s = state(); std::lock_guard lock(s.mutex);
         detail::remove_crash_report();
+        s.file.store(nullptr);
         for (auto& logger : s.loggers) logger.reset();
         s.repeats.clear();
         s.initialized = false; s.file_output = false; s.console = false;
