@@ -14,6 +14,9 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <format>
+#include <functional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -40,6 +43,27 @@ struct Seen {
 };
 Seen<64> snapshots;
 Seen<64> roots;
+// The last snapshots to be given pages, and when (GetTickCount64). `snapshots` keeps the first 64 of the session, so a
+// later map's may not be among them.
+struct Recent {
+    struct Item { std::atomic<std::uintptr_t> pages; std::atomic<std::uint64_t> at; };
+    std::array<Item, 64> items{};
+    std::atomic<std::uint32_t> next{};
+    void add(std::uintptr_t value) noexcept {
+        if (!value) return;
+        const auto now = GetTickCount64();
+        for (auto& item : items)
+            if (item.pages.load(std::memory_order_relaxed) == value) {
+                item.at.store(now, std::memory_order_relaxed);
+                return;
+            }
+        auto& item = items[next.fetch_add(1, std::memory_order_relaxed) % items.size()];
+        item.at.store(now, std::memory_order_relaxed);
+        item.pages.store(value, std::memory_order_relaxed);
+    }
+};
+Recent recent;
+std::atomic<bool> count_wanted{};
 
 using PageAllocator = void (*)(void*, void*, std::uint64_t*);
 using SpatialQuery = void (*)(void*, void*, void*, void*);
@@ -49,6 +73,7 @@ std::atomic<SpatialQuery> original_query{};
 void hooked_allocator(void* owner, void* allocator, std::uint64_t* page_array) {
     original_allocator.load(std::memory_order_relaxed)(owner, allocator, page_array);
     snapshots.add(reinterpret_cast<std::uintptr_t>(page_array));
+    recent.add(reinterpret_cast<std::uintptr_t>(page_array));
 }
 // (Both callers walk the roots and drop the result, so none is passed back.)
 void hooked_query(void* root, void* a, void* b, void* c) {
@@ -73,6 +98,37 @@ std::size_t entity_peak(std::uintptr_t page_array, std::vector<std::uint64_t>& p
             if (page[entry]) return index * pages::page_entries + entry + 1;
     }
     return 0;
+}
+
+// The fullest snapshots: how many of their entries hold something, the highest of them, and how long ago they were given
+// pages. (One that was freed may still read as it was; its age tells it from the map's now.)
+void say_entity_slots(std::vector<std::uint64_t>& page) {
+    struct Count { std::size_t held{}, highest{}; std::uint64_t at{}; };
+    std::vector<Count> counts;
+    for (const auto& item : recent.items) {
+        const auto pages_at = item.pages.load(std::memory_order_relaxed);
+        if (!pages_at) continue;
+        Count count{.at = item.at.load(std::memory_order_relaxed)};
+        for (std::size_t index = 0; index < pages::page_count; ++index) {
+            std::uintptr_t address{};
+            if (!memory::peek(pages_at + index * sizeof(std::uint64_t), address) || !address ||
+                !memory::peek_bytes(address, page.data(), pages::page_bytes)) continue;
+            for (std::size_t entry = 0; entry < pages::page_entries; ++entry)
+                if (page[entry]) {
+                    ++count.held;
+                    count.highest = index * pages::page_entries + entry + 1;
+                }
+        }
+        if (count.held) counts.push_back(count);
+    }
+    std::ranges::sort(counts, std::greater{}, &Count::held);
+    std::string text;
+    const auto now = GetTickCount64();
+    for (std::size_t i = 0; i < counts.size() && i < 4; ++i)
+        text += std::format("{}{} (highest {}, given pages {:.0f} s ago)", text.empty() ? "" : "; ", counts[i].held, counts[i].highest,
+                            static_cast<double>(now - counts[i].at) / 1000.0);
+    logging::log(logging::Level::info, logging::Channel::world, "World pools: entity slots that hold something, of {}, in the fullest of {} sets: {}.",
+                 pages::capacity, counts.size(), text.empty() ? "none" : text);
 }
 
 std::size_t spatial_peak(std::uintptr_t root) noexcept {
@@ -135,10 +191,13 @@ void watch(std::uintptr_t base) {
             entities.see(entity_most);
             instances.see(render_instance_peak(base));
             blocks.see(block_most);
+            if (count_wanted.exchange(false, std::memory_order_relaxed)) say_entity_slots(page);
         } catch (...) {}
     }
 }
 } // namespace
+
+void count_entity_slots() noexcept { count_wanted.store(true, std::memory_order_relaxed); }
 
 bool start_world_pool_usage(std::uintptr_t base, std::string& error) {
     wchar_t value[2]{};

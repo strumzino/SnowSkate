@@ -10,6 +10,8 @@
 #include "Extension/Plugins/plugin_session_feed.h"
 #include "Extension/AnimationStudio/anim_core.h"
 #include "Engine/Core/Debug/trace.h"
+#include "Extension/World/load_wait_limit.h"
+#include "Extension/World/world_pool_usage.h"
 #include "Extension/Multiplayer/Hud/native_player_ui.h"
 #include "Extension/Multiplayer/Hud/native_indicators.h"
 #include "Extension/Multiplayer/Hud/native_party.h"
@@ -646,18 +648,42 @@ void watch_models(Session &s, Peer &p, float distance, std::uint64_t now) {
     const auto says = p.models.step(*models, now);
     if (says == Says::nothing || (says == Says::settled && !logging::enabled(logging::Level::debug))) return;
     if (auto named = remote_models(s.base, true)) models = std::move(named);
+    std::string board;
+    if (says == Says::waiting) {
+        const auto parts = remote_board_models(s.base);
+        board = parts ? std::format("; their board has {} of {} parts loaded", parts->loaded, parts->parts) : "; their board is not known";
+    }
     logging::log(says == Says::waiting  ? logging::Level::warning
                  : says == Says::loaded ? logging::Level::info
                                         : logging::Level::debug,
                  logging::Channel::runtime,
                  "Multiplayer: the models of player={}, slot={} {} {:.1f} s after their skater was made, {:.0f} m away; "
-                 "{} of {} parts loaded{}: {}.",
+                 "{} of {} parts loaded{}: {}{}.",
                  p.member.id, peer_slot,
                  says == Says::waiting  ? "are still missing"
                  : says == Says::loaded ? "have come"
                                         : "are in",
                  static_cast<double>(now - p.models.made()) / 1'000'000., distance, models->loaded, models->parts,
-                 models->dressing ? ", the outfit still to be taken up" : "", models->names.empty() ? "none" : models->names);
+                 models->dressing ? ", the outfit still to be taken up" : "", models->names.empty() ? "none" : models->names, board);
+}
+// Every ten seconds with others about: who has a body, and how full or busy is what a body needs.
+void say_bodies(Session &s, std::uint64_t now) {
+    static std::uint64_t next{};
+    if (now < next) return;
+    unsigned skaters{}, missing{};
+    std::uint32_t parts{};
+    for (const auto &p : active_peers(s)) {
+        if (!p.visible) continue;
+        ++skaters;
+        missing += p.models.missing();
+        parts += p.models.missing() ? 0 : p.models.loaded();
+    }
+    if (!skaters) return;
+    next = now + 10'000'000;
+    logging::log(logging::Level::info, logging::Channel::runtime,
+                 "Multiplayer: {} skater(s) shown, {} of them with nothing to draw, {} parts loaded on the others; the game's {}.",
+                 skaters, missing, parts, load_wait_limit::streaming());
+    count_entity_slots();
 }
 void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::uint64_t now) {
     if (!world_playing(s, local)) return;
@@ -964,6 +990,7 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
             }
         }
     });
+    say_bodies(s, now);
     const auto publish_at = now_us();
     // The local player's own lines, above their own skater, when asked for. The typing
     // preview uses the same three-second window other players see, and shows even when

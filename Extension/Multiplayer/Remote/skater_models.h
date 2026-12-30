@@ -59,6 +59,9 @@ public:
         return Says::settled;
     }
     std::uint64_t made() const noexcept { return made_; }
+    // Said to have nothing to draw, and still so.
+    bool missing() const noexcept { return told_; }
+    std::uint32_t loaded() const noexcept { return count_; }
 
 private:
     std::uint64_t made_{}, next_{}, last_{}, since_{}, changed_{};

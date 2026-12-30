@@ -259,4 +259,11 @@ std::optional<SkaterModels> remote_models(std::uintptr_t base, bool names) noexc
     }
     return {};
 }
+std::optional<SkaterModels> remote_board_models(std::uintptr_t base) noexcept {
+    try {
+        if (const auto entity = remote_board_entity()) return read_skater_models(readable, base, entity, false);
+    } catch (...) {
+    }
+    return {};
+}
 } // namespace dingosdk::multiplayer

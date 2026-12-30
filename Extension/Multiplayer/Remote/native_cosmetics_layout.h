@@ -317,7 +317,10 @@ template <class Read>
 SkaterModels read_skater_models(Read &&read, std::uintptr_t base, std::uintptr_t entity, bool names) {
     namespace layout = addr::native_cosmetics;
     const CosmeticMemory<Read &> m{read, base};
-    m.check(m.ptr(entity) == base + addr::engine::skater_entity_vtable, "Skater actor type differs.");
+    // (A skateboard keeps its parts the same way.)
+    const auto kind = m.ptr(entity);
+    m.check(kind == base + addr::engine::skater_entity_vtable || kind == base + addr::engine::board_entity_vtable,
+            "Skater actor type differs.");
     const auto component = m.component(entity);
     SkaterModels out;
     out.dressing = m.template get<std::uint8_t>(component, layout::outfit_changed) ||

@@ -14,4 +14,6 @@ void apply_cosmetic_recipe(std::uintptr_t base, std::uintptr_t entity, std::uint
 // What the current slot's skater has to draw now (skater_models.h), with the names of its loaded
 // parts when asked. Nothing without a skater, or when it cannot be read.
 std::optional<SkaterModels> remote_models(std::uintptr_t base, bool names) noexcept;
+// The same of their skateboard.
+std::optional<SkaterModels> remote_board_models(std::uintptr_t base) noexcept;
 } // namespace dingosdk::multiplayer

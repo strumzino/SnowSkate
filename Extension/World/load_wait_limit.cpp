@@ -362,6 +362,11 @@ bool holds_picture() noexcept {
     return said && GetTickCount64() - said <= held_fresh;
 }
 
+std::string streaming() {
+    if (!installed.load(std::memory_order_acquire)) return "streaming not known";
+    return std::format("models{} (streaming {}), textures{}", share_text(meshes_loaded()), mesh_state(), share_text(textures_loaded()));
+}
+
 std::string holding() {
     const auto manager = flow.load(std::memory_order_acquire);
     if (!manager) return "not known";

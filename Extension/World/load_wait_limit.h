@@ -22,6 +22,8 @@ bool install(std::uintptr_t base) noexcept;
 bool holds_picture() noexcept;
 // A teleport to `spot` has just started: its black screen may end once there is ground there. Any thread.
 void going_to(const std::array<float, 3>& spot) noexcept;
+// How far the game's streaming of models and textures is, for the log. Any thread.
+std::string streaming();
 // What holds the screen now, and what of the world is not all there, for the log. Client thread.
 std::string holding();
 // A black screen that has been up for a while (load_wait_policy.h, cover_after): the share of the models the game has

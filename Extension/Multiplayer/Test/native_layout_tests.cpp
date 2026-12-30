@@ -905,6 +905,9 @@ void skater_models_regression() {
     check(found.parts == 3 && found.loaded == 2 && !found.dressing && found.names == "Top_Slot, Shoes_Slot",
           "A skater's loaded parts differ");
     check(look(false).names.empty() && look(false).loaded == 2, "Names were read without being asked for");
+    m.put(entity, fixture_base + engine::board_entity_vtable);
+    check(look(false).parts == 3, "A skateboard's parts were not read");
+    m.put(entity, fixture_base + engine::skater_entity_vtable);
     m.put(cosmetic + layout::look_changed, std::uint8_t{1});
     check(look(false).dressing, "An outfit not taken up yet was missed");
     m.put(items + 0x1000 + layout::item_owner, appearance); // another component's

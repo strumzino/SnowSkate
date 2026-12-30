@@ -10,4 +10,6 @@ namespace dingosdk {
 // ReSkate's enlargement, and on whatever else in the game was sized to match. Read on a thread of
 // its own, once a second. Installs before executable entry; off without diagnostics.
 bool start_world_pool_usage(std::uintptr_t base, std::string& error);
+// Has that thread count the entity slots that hold something now, and say it in the log. Any thread.
+void count_entity_slots() noexcept;
 } // namespace dingosdk
