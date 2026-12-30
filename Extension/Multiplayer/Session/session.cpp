@@ -796,14 +796,23 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
                 p.shown_wanted = s.player_distance >= player_distance_unlimited ||
                                  nearest_distance(p, local, view) <= s.player_distance;
             const bool spawning = sampled && p.shown_wanted && p.appearance.value() && !was_visible && !remote_skater_entity();
+            // No skater for them, or not yet, but still their name or dot where they are, and where the
+            // Social menu's teleport and spectate find them. (Not of one a throwdown hides, who has none with a skater.)
+            const auto without_skater = [&](bool named) {
+                if (hidden_here(p.member.id) || (p.shown_wanted && throwdown_relay_hides(p.member.id))) return;
+                update_party_position(&p.render_pose);
+                if (named && labels) label(p);
+            };
             if (spawning && now < p.next_spawn) {
                 p.native_status = "Waiting to show the player again.";
             } else if (spawning && new_skaters_wait) {
                 p.native_status = "Waiting for the map to finish loading.";
                 p.waits_for_skater = true;
+                without_skater(false); // (no names over a black screen)
             } else if (spawning && !its_turn(p)) {
                 p.native_status = "Waiting for another player's skater to finish loading.";
                 p.waits_for_skater = true;
+                without_skater(true);
             } else if ((sampled || held) && p.shown_wanted && p.appearance.value()) {
                 if (spawning) {
                     native_pass = true;
@@ -879,10 +888,7 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
                 p.native_status = !p.shown_wanted ? "Further away than players are shown."
                                   : sampled       ? "Waiting for the player's cosmetic recipe."
                                                   : "Waiting for player poses.";
-                // No skater for them, but still their name or dot where they are, and where the
-                // Social menu's teleport and spectate find them.
-                if (!p.shown_wanted && sampled && !hidden_here(p.member.id)) update_party_position(&p.render_pose);
-                if (!p.shown_wanted && sampled && labels && !hidden_here(p.member.id)) label(p);
+                if (!p.shown_wanted && sampled) without_skater(true);
             }
         }
         update_developer_hoodie(s.base, p.visible ? remote_skater_entity() : 0, developer_id(p),

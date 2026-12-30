@@ -370,7 +370,8 @@ std::uint64_t played_audio_frames() noexcept { return 0; }
 void set_surface_sound(std::uint32_t, std::uint32_t) noexcept {}
 bool surface_sound_used() noexcept { return false; }
 void update_player_ui(std::uintptr_t, const Pose *, std::string) noexcept {}
-void update_party_position(const Pose *) noexcept {}
+unsigned party_positions{}; // how many players were said to be somewhere
+void update_party_position(const Pose *pose) noexcept { party_positions += pose != nullptr; }
 std::string player_ui_status() { return {}; }
 std::uint64_t player_map_updates() noexcept { return 0; }
 std::unique_ptr<LobbyApi> make_steam_lobby_api() { return {}; }
@@ -587,8 +588,10 @@ void skater_making_checks() {
     worn = RemoteOutfit{true, 0};
     frame(20);
     check(near_one.visible && !far_one.visible, "The nearest player's skater was not made first, and alone");
+    party_positions = 0;
     frame(400);
     check(!far_one.visible, "The next skater was made while the last one's outfit had not begun to load");
+    check(party_positions == 2, "A player waiting for a skater was nowhere to be found meanwhile");
     worn = RemoteOutfit{false, 3};
     frame(410);
     worn = RemoteOutfit{false, 4};
