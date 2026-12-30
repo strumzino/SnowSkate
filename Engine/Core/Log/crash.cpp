@@ -31,6 +31,8 @@ LONG WINAPI unhandled(EXCEPTION_POINTERS* exception) {
             hex("access_type", exception->ExceptionRecord->ExceptionInformation[0]);
             hex("access_address", exception->ExceptionRecord->ExceptionInformation[1]);
         }
+        // The messages before the crash first; they say what led to it.
+        drain_file(std::chrono::milliseconds(500));
         const auto file = CreateFileW(report_path.data(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file != INVALID_HANDLE_VALUE) {
             DWORD written{}; WriteFile(file, text, static_cast<DWORD>(used), &written, nullptr);

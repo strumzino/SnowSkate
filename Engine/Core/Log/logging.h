@@ -31,6 +31,8 @@ Status status();
 bool enabled(Level level) noexcept;
 void set_level(Level level) noexcept;
 void startup_banner() noexcept;
+// Waits until everything logged so far is in the file, three seconds at most. Before the process is
+// ended, or its file read: messages reach it a moment after they are logged.
 void flush() noexcept;
 // Executables call shutdown at normal exit. The pinned runtime lives until
 // process teardown; do not take logging locks or join threads from DllMain.

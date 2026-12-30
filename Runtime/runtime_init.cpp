@@ -96,8 +96,10 @@ extern "C" __declspec(dllexport) char DingoSDKStartupFailure[dingosdk::startup_f
 namespace dingosdk::runtime::detail {
 namespace {
 // Keeps the first reason startup stopped. The launcher reads it only after
-// DingoSDKDebugInitialize has returned, so nothing reads it while it is written.
+// DingoSDKDebugInitialize has returned, so nothing reads it while it is written. It then
+// closes the game: what was logged has to be in the file by the time this returns.
 BOOL startup_failed(std::string_view reason) noexcept {
+    dingosdk::logging::flush();
     if (DingoSDKStartupFailure[0]) return FALSE;
     const auto length = dingosdk::startup_failure::utf8_prefix(reason, sizeof(DingoSDKStartupFailure) - 1);
     std::memcpy(DingoSDKStartupFailure, reason.data(), length);
