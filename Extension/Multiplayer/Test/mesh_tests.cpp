@@ -549,6 +549,18 @@ void client_tick_checks() {
     const auto timing = s.client_timing.snapshot(now_us());
     check(timing.peak_ms[ClientTiming::capture] >= 35 && timing.work_max_ms >= 35,
           "Actual client capture stall was absent from diagnostics");
+    // While the game holds a black screen for the models (skater_hold.h), whoever has a skater keeps it, and nobody new
+    // gets one until it is over.
+    new_skaters_wait = true;
+    tick(0, 0, true, map, nullptr);
+    check(peer.visible, "A player who was shown went with a black screen");
+    peer.visible = false;
+    shown_at = 0;
+    tick(0, 0, true, map, nullptr);
+    check(!peer.visible && !shown_at, "A new player's skater was made behind a black screen");
+    new_skaters_wait = false;
+    tick(0, 0, true, map, nullptr);
+    check(peer.visible && shown_at, "A player who waited for the black screen was not shown after it");
     stop(s, "Client timing checks complete");
     tick_frame = {};
     std::cout << "Client tick: injected capture stall measured; playback uses fresh wall time while Local Echo remains buffered.\n";
