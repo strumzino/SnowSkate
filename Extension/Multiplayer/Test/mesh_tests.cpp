@@ -321,8 +321,6 @@ std::uint64_t remote_pose_updates() noexcept { return 0; }
 std::uint64_t remote_board_pose_updates() noexcept { return 0; }
 NativeAnimationStats remote_animation_stats() noexcept { return {}; }
 std::uintptr_t remote_skater_entity() noexcept { return 0; }
-std::optional<RemoteOutfit> worn; // what every shown player's outfit is said to be at
-std::optional<RemoteOutfit> remote_outfit(std::uintptr_t) noexcept { return worn; }
 std::uintptr_t remote_board_entity() noexcept { return 0; }
 std::uint64_t remote_skater_generation() noexcept { return 0; }
 void note_remote_distance(float) noexcept {}
@@ -370,8 +368,7 @@ std::uint64_t played_audio_frames() noexcept { return 0; }
 void set_surface_sound(std::uint32_t, std::uint32_t) noexcept {}
 bool surface_sound_used() noexcept { return false; }
 void update_player_ui(std::uintptr_t, const Pose *, std::string) noexcept {}
-unsigned party_positions{}; // how many players were said to be somewhere
-void update_party_position(const Pose *pose) noexcept { party_positions += pose != nullptr; }
+void update_party_position(const Pose *) noexcept {}
 std::string player_ui_status() { return {}; }
 std::uint64_t player_map_updates() noexcept { return 0; }
 std::unique_ptr<LobbyApi> make_steam_lobby_api() { return {}; }
@@ -519,42 +516,9 @@ void join_tick_checks() {
     std::cout << "Join tick checks: queued code/browser joins, password admission, pending Steam calls, "
                  "real timeout and stale commands passed.\n";
 }
-void skater_turn_checks() {
-    constexpr std::uint64_t ms = 1000;
-    SkaterTurns turns;
-    check(!turns.whose() && !turns.frame(false, 10 * ms), "Nobody's skater is being made at first");
-    turns.made(7, 20 * ms);
-    turns.step(RemoteOutfit{true, 0}, 30 * ms);
-    check(turns.whose() == 7 && !turns.frame(true, 30 * ms), "A skater that was just made was taken for finished");
-    turns.step(RemoteOutfit{false, 2}, 500 * ms);
-    turns.step(RemoteOutfit{false, 2}, 749 * ms);
-    check(turns.whose() == 7, "An outfit was taken for complete before its parts had settled");
-    turns.step(RemoteOutfit{false, 2}, 750 * ms);
-    check(!turns.whose() && !turns.frame(true, 750 * ms), "An outfit that has settled kept the next player waiting");
-    // One whose outfit never comes, one that cannot be read, and one who leaves meanwhile.
-    turns.made(8, 800 * ms);
-    turns.step(RemoteOutfit{false, 0}, 1799 * ms);
-    check(turns.whose() == 8, "A player was given up on too soon");
-    turns.step(RemoteOutfit{false, 0}, 1800 * ms);
-    check(!turns.whose(), "An outfit that never comes kept everyone waiting");
-    turns.made(9, 1810 * ms);
-    turns.step({}, 2059 * ms);
-    check(turns.whose() == 9, "With nothing known of an outfit the next skater was made at once");
-    turns.step({}, 2060 * ms);
-    check(!turns.whose(), "An outfit that cannot be read kept everyone waiting");
-    turns.made(10, 2070 * ms);
-    turns.dropped();
-    turns.dropped();
-    const auto run = turns.frame(false, 2100 * ms);
-    check(run && run->made == 3 && run->given_up == 1 && run->took == 2080 * ms && run->longest_outfit == 1000 * ms &&
-              run->outfits == 1480 * ms && run->longest_frame == 1350 * ms,
-          "The run of skaters was not summed up as it went");
-    check(!turns.frame(false, 9000 * ms), "A run was reported twice");
-    std::cout << "Skater turns: one at a time, settled outfits, ones that never come and players who leave passed.\n";
-}
-// The session's own part in when other players' skaters are made: one at a time, the nearest player's first, the next when
-// that one's outfit is loaded, and nobody new while the game holds a black screen (skater_hold.h).
-void skater_making_checks() {
+// While the game holds a black screen for the models (skater_hold.h), whoever has a skater keeps it, and nobody new gets one
+// until it is over.
+void skater_hold_checks() {
     auto &s = session();
     tick_frame = {};
     tick_frame.ready = true;
@@ -563,52 +527,30 @@ void skater_making_checks() {
     command("echo", {}, {});
     tick(0, 0, true, "Levels/Root/Root|Levels/Beach/Beach", nullptr);
     check(s.mode == Mode::echo, "Local Echo did not start for the skater checks");
-    s.peers[0].render_failed = true; // (the echo itself is not looked at)
-    Packet outfit = packet(s, PacketKind::cosmetics, now_us());
+    const auto start = now_us();
+    auto &peer = s.peers[0];
+    peer.poses.clear();
+    auto at = packet(s, PacketKind::pose, start);
+    at.pose = tick_frame.pose;
+    auto outfit = packet(s, PacketKind::cosmetics, start);
     outfit.appearance = {{skater_recipe_key, 2, {}, {{1, "Outfit", {}}}},
                          {board_recipe_key, 1, {}, {{2, "Deck", {}}}}};
-    const auto start = now_us();
-    for (std::size_t slot = 1; slot <= 2; ++slot) {
-        const float away = slot == 1 ? 30.f : 5.f;
-        auto &other = s.peers[slot];
-        other.member = {slot + 1, s.epoch, "Waiting"};
-        other.handshaken = true;
-        note_slot(s, slot);
-        auto at = packet(s, PacketKind::pose, start);
-        at.pose = tick_frame.pose;
-        at.pose.root.position[0] = away;
-        check(other.poses.push(at, start) && other.appearance.push(outfit), "A waiting player's pose or outfit was rejected");
-    }
-    const auto &far_one = s.peers[1], &near_one = s.peers[2];
+    check(peer.poses.push(at, start) && peer.appearance.push(outfit), "The waiting player's pose or outfit was rejected");
     const auto frame = [&](std::uint64_t ms) { render(s, 0, tick_frame, start + ms * 1000); };
     new_skaters_wait = true;
     frame(10);
+    frame(500);
+    check(!peer.visible, "A new player's skater was made behind a black screen");
     new_skaters_wait = false;
-    check(!far_one.visible && !near_one.visible, "New players' skaters were made behind a black screen");
-    worn = RemoteOutfit{true, 0};
-    frame(20);
-    check(near_one.visible && !far_one.visible, "The nearest player's skater was not made first, and alone");
-    party_positions = 0;
-    frame(400);
-    check(!far_one.visible, "The next skater was made while the last one's outfit had not begun to load");
-    check(party_positions == 2, "A player waiting for a skater was nowhere to be found meanwhile");
-    worn = RemoteOutfit{false, 3};
-    frame(410);
-    worn = RemoteOutfit{false, 4};
-    frame(600);
-    frame(840);
-    check(!far_one.visible, "The next skater was made while parts of the last one's outfit still came in");
-    frame(850);
-    frame(860);
-    check(near_one.visible && far_one.visible, "The next skater was not made once the last one's outfit was loaded");
+    frame(510);
+    check(peer.visible, "A player who waited for the black screen was not shown after it");
     new_skaters_wait = true;
-    frame(870);
-    check(near_one.visible && far_one.visible, "Players who were shown went with a black screen");
+    frame(520);
+    check(peer.visible, "A player who was shown went with a black screen");
     new_skaters_wait = false;
-    worn.reset();
     stop(s, "Skater checks complete");
     tick_frame = {};
-    std::cout << "Skaters: nobody new behind a black screen, then one at a time and the nearest first passed.\n";
+    std::cout << "Skaters: nobody new behind a black screen, and everyone after it passed.\n";
 }
 void client_tick_checks() {
     auto &s = session();
@@ -2712,8 +2654,7 @@ int main(int argc, char **argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--bandwidth-only") {
             dingosdk::multiplayer::distance_mesh_checks(); return 0;
         }
-        dingosdk::multiplayer::skater_turn_checks();
-        dingosdk::multiplayer::skater_making_checks();
+        dingosdk::multiplayer::skater_hold_checks();
         dingosdk::multiplayer::map_checks();
         if (argc == 2 && std::string_view(argv[1]) == "--map-only") return 0;
         dingosdk::multiplayer::travel_checks();

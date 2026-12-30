@@ -18,7 +18,6 @@
 #include "Extension/Multiplayer/Net/pose_batch.h"
 #include "Extension/Multiplayer/Net/sound_codec.h"
 #include "password.h"
-#include "skater_hold.h"
 #include "Engine/Game/World/world_names.h"
 #include "client_timing.h"
 #include "monotonic_clock.h"
@@ -111,7 +110,6 @@ struct Peer {
     std::uint64_t next_spawn{};
     // Near enough to be shown as a skater; and whether a pose has placed them yet.
     bool shown_wanted = true, placed{};
-    bool waits_for_skater{}; // is to have one, and it is not their turn yet
     ReceiveBudget budget;
     PoseBuffer poses;
     Pose render_pose;
@@ -329,7 +327,6 @@ struct Session {
     std::uint64_t pose_dump_until{};
     std::size_t pose_dump_count{};
     std::uint64_t next_shown_rank{};
-    SkaterTurns skater_turns; // whose skater is being made
     bool nametag_dots = true, nametags_friends{};
     bool chat_filter = true;     // bad words in chat show as **** (Engine/Core/Text/word_filter.h)
     // Chat bubbles above each skater's head (Hud/custom_nametags.h, nametag_overlay.cpp).

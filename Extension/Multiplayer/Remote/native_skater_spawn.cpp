@@ -510,21 +510,6 @@ void remove_remote(std::uintptr_t base) noexcept {
     } catch (...) { /* Level teardown may have already invalidated the entity. */
     }
 }
-std::optional<RemoteOutfit> remote_outfit(std::uintptr_t base) noexcept {
-    const auto &r = remote();
-    if (!r.entity || GetCurrentThreadId() != shared().engine_thread) return std::nullopt;
-    try {
-        auto out = outfit_progress(base, r.entity);
-        if (r.board_entity) {
-            const auto board = outfit_progress(base, r.board_entity);
-            out.changing = out.changing || board.changing;
-            out.parts += board.parts;
-        }
-        return out;
-    } catch (...) {
-        return std::nullopt;
-    }
-}
 void update_remote_cosmetics(std::uintptr_t base, const NativeFrame &local, const Appearance &appearance,
                              std::uint64_t player, std::string &detail) {
     auto &r = remote();

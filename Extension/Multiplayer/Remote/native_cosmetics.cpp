@@ -248,21 +248,4 @@ void apply_cosmetic_recipe(std::uintptr_t base, std::uintptr_t entity, std::uint
         "Multiplayer: peer cosmetics queued; entity={:#x}, component={:#x}, template={:#x}, slots={}.",
         entity, c, usable.key, usable.items.size());
 }
-RemoteOutfit outfit_progress(std::uintptr_t base, std::uintptr_t entity) {
-    namespace worn = addr::native_cosmetics;
-    const CosmeticMemory memory{readable, base};
-    const auto c = memory.component(entity);
-    RemoteOutfit out{memory.get<std::uint8_t>(c, worn::items_changed) || memory.get<std::uint8_t>(c, worn::feed_changed)};
-    const auto appearance = read_native_component(readable, entity, base + addr::engine::skater_appearance_vtable);
-    const auto begin = memory.ptr(appearance, worn::appearance_items), end = memory.ptr(appearance, worn::appearance_items_end);
-    memory.check(begin <= end && (end - begin) % 8 == 0 && (end - begin) / 8 <= worn::most_appearance_items,
-                 "Remote appearance items exceed bounds.");
-    for (auto entry = begin; entry < end; entry += 8) {
-        const auto item = memory.ptr(entry);
-        if (item && memory.ptr(item, worn::item_owner) == appearance + worn::appearance_owner &&
-            memory.get<std::uint32_t>(item, worn::item_state) & worn::item_loaded)
-            ++out.parts;
-    }
-    return out;
-}
 } // namespace dingosdk::multiplayer
