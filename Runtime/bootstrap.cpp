@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <format>
 #include <string>
+#include <string_view>
 
 namespace dingosdk::runtime {
 bool initialize_bootstrap(std::uintptr_t base, std::string& failure) {
@@ -36,7 +37,7 @@ bool initialize_bootstrap(std::uintptr_t base, std::string& failure) {
         return false;
     }
     using logging::Channel;
-    const auto stage = [&failure](Channel channel, const char* name, bool ready, const std::string& error) {
+    const auto stage = [&failure](Channel channel, std::string_view name, bool ready, const std::string& error) {
         const auto line = std::format("{}: {}{}", name, ready ? "ready" : "failed", error.empty() ? "" : " - " + error);
         logging::write(ready ? logging::Level::info : logging::Level::error, channel, line);
         if (!ready) failure = line;
@@ -93,9 +94,10 @@ bool initialize_bootstrap(std::uintptr_t base, std::string& failure) {
     error.clear(); ready = start_native_render_resource_pool(base, error);
     if (!stage(Channel::assets, "Native render-resource pools", ready, error)) return false;
     error.clear(); ready = start_native_entity_pages(base, error);
-    if (!stage(Channel::world, "Native entity pages (262144 entity/update slots, 1048576 render slots, 16384 spatial blocks/bucket, 128 MiB arena minimum)", ready, error)) return false;
+    if (!stage(Channel::world, std::format("Native entity pages ({} entity/update slots, 1048576 render slots, "
+            "16384 spatial blocks/bucket, 128 MiB arena minimum)", spatial_cull_id_target), ready, error)) return false;
     error.clear(); ready = start_spatial_cull_ids(base, error);
-    if (!stage(Channel::world, "Spatial cull IDs (262144 a queue)", ready, error)) return false;
+    if (!stage(Channel::world, std::format("Spatial cull IDs ({} a queue)", spatial_cull_id_target), ready, error)) return false;
     // (Diagnostics only: how full those pools get. A mismatch leaves the game as it is.)
     error.clear(); ready = start_world_pool_usage(base, error);
     (void)stage(Channel::world, "World pool usage watch", ready, error);
