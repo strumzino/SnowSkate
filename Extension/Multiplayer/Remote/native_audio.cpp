@@ -1,6 +1,7 @@
 #include "native_audio.h"
 #include "native_audio_layout.h"
 #include "native_audio_binding.h"
+#include "remote_timing.h"
 #include "audio_capture.h"
 #include "native_pose_layout.h"
 #include "Engine/Core/Hooks/hooks.h"
@@ -396,6 +397,7 @@ void stop_remote_audio() noexcept {
     remote().next_binding = 0; // resolve in full next time, whatever was playing
     if (!remote().playing)
         return;
+    const RemoteStep timing("stop sound");
     remote().playing = false;
     try {
         const auto actor = remote().remote_entity.load();
@@ -407,7 +409,10 @@ void stop_remote_audio() noexcept {
                 binding.manager == remote().manager && binding.handle) {
                 // Use the component's native stop operation, including clearing
                 // its handle. Never release a cached ID that could be recycled.
-                reinterpret_cast<void (*)(Address)>(s.base + sound::stop_sound)(binding.component + 0x74);
+                {
+                    const RemoteStep call("stop_sound");
+                    reinterpret_cast<void (*)(Address)>(s.base + sound::stop_sound)(binding.component + 0x74);
+                }
                 logging::log(logging::Level::debug, logging::Channel::runtime,
                              "Multiplayer: native peer sound stopped; actor={:#x}, handle={}.", actor,
                              binding.handle);
@@ -441,6 +446,7 @@ void reset_audio() noexcept {
 }
 void update_remote_audio(Address base, const NativeFrame &local, const Pose &pose,
                          const AudioState &audio) noexcept {
+    const RemoteStep timing("update sound");
     auto &s = state();
     try {
         require(s.installed && base == s.base && GetCurrentThreadId() == s.client_thread,
@@ -464,7 +470,10 @@ void update_remote_audio(Address base, const NativeFrame &local, const Pose &pos
         const auto frame = audio_frame(audio, pose);
         // Call the original submit directly. The hook only suppresses the
         // engine's visual-only defaults; all sound synthesis stays native.
-        s.submit(binding.component + 0x74, &frame);
+        {
+            const RemoteStep call("sound submit");
+            s.submit(binding.component + 0x74, &frame);
+        }
         remote().playing = true;
         if (remote().last_handle != binding.handle) {
             remote().last_handle = binding.handle;

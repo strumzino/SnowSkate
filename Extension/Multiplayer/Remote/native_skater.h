@@ -16,9 +16,10 @@ struct NativeAnimationStats {
 // needed when the network send deadline is due.
 NativeFrame capture_local(std::uintptr_t base, std::uintptr_t client, bool capture_pose);
 NativeFrame capture_local(std::uintptr_t base, std::uintptr_t client);
+// A last pose to hide an out-of-range player must never create a skater or board.
 bool show_remote(std::uintptr_t base, std::uintptr_t client, const NativeFrame &, const Pose &,
-                 std::string &detail);
-void remove_remote(std::uintptr_t base) noexcept;
+                 std::string &detail, bool existing_only = false);
+void remove_remote(std::uintptr_t base, const char *reason) noexcept;
 // `player` is whose outfit it is, for the items plugins hide on some players and for the seed of a
 // plugin's random stand-ins.
 void update_remote_cosmetics(std::uintptr_t base, const NativeFrame &, const Appearance &, std::uint64_t player,

@@ -978,14 +978,16 @@ std::string command(std::string_view action, std::string_view argument, std::str
             return s.status;
         }
         if (action == "retry") {
-            each_peer([&] {
-                auto &p = s.peers[peer_slot];
+            for (std::size_t slot = 0; slot < max_remote_players; ++slot) {
+                auto &p = s.peers[slot];
+                const PeerScope scope(slot, p.member.id);
                 update_player_ui(s.base, nullptr, {});
-                remove_remote(s.base);
+                remove_remote(s.base, "retry");
                 p.render_failed = false;
+                p.distance_remove_at = 0;
                 p.far_interval = 0;
                 p.last_cosmetic_apply = 0;
-            });
+            }
             s.status = "Retrying remote skater creation.";
             publish(s);
             return s.status;

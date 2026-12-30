@@ -63,6 +63,8 @@ std::set<std::pair<std::uint64_t, IdentityList>> simulated_identities;
 bool identity_listed(std::uint64_t id, IdentityList list) noexcept { return simulated_identities.contains({id, list}); }
 bool local_allows_player_collision(std::uintptr_t, std::uintptr_t) noexcept { return false; }
 void update_remote_collision(std::uintptr_t, std::uintptr_t, const Pose &, bool, std::uint64_t) noexcept {}
+unsigned collisions_cleared{};
+void clear_remote_collision(std::uintptr_t) noexcept { ++collisions_cleared; }
 void expire_remote_collision(std::uintptr_t, std::uint64_t) noexcept {}
 }
 namespace dingosdk::mods {
@@ -310,17 +312,32 @@ NativeFrame capture_local(std::uintptr_t base, std::uintptr_t client, bool full_
     captured_full_pose = full_pose;
     return capture_local(base, client);
 }
-bool show_remote(std::uintptr_t, std::uintptr_t, const NativeFrame &, const Pose &pose, std::string &) {
+// Only the distance checks supply a live native actor.
+std::uintptr_t simulated_skater{};
+unsigned hidden_poses{};
+bool show_remote(std::uintptr_t, std::uintptr_t, const NativeFrame &, const Pose &pose, std::string &, bool existing_only) {
+    if (existing_only) {
+        if (!simulated_skater) return false;
+        if (pose.root.position[1] > -1000.f || pose.board.empty() || pose.board.front().position[1] > -1000.f)
+            throw std::runtime_error("Out-of-range skater or board was left in sight");
+        ++hidden_poses;
+    }
     shown_root = pose.root.position[0];
     shown_at = now_us();
     return true;
 }
-void remove_remote(std::uintptr_t) noexcept {}
+std::string_view removal_reason;
+std::uint64_t removed_player{};
+void remove_remote(std::uintptr_t, const char *reason) noexcept {
+    simulated_skater = 0;
+    removal_reason = reason;
+    removed_player = peer_player_id;
+}
 void update_remote_cosmetics(std::uintptr_t, const NativeFrame &, const Appearance &, std::uint64_t, std::string &) {}
 std::uint64_t remote_pose_updates() noexcept { return 0; }
 std::uint64_t remote_board_pose_updates() noexcept { return 0; }
 NativeAnimationStats remote_animation_stats() noexcept { return {}; }
-std::uintptr_t remote_skater_entity() noexcept { return 0; }
+std::uintptr_t remote_skater_entity() noexcept { return simulated_skater; }
 std::uintptr_t remote_board_entity() noexcept { return 0; }
 std::uint64_t remote_skater_generation() noexcept { return 0; }
 void note_remote_distance(float) noexcept {}
@@ -548,6 +565,75 @@ void skater_hold_checks() {
     frame(520);
     check(peer.visible, "A player who was shown went with a black screen");
     new_skaters_wait = false;
+
+    // Hiding moves the actor out of sight. Only distance or missing data should tear it down.
+    removal_reason = {};
+    plugin_feed::hide("test", peer.member.id, true);
+    frame(530);
+    check(peer.visible && peer.render_hidden && removal_reason.empty(), "Hiding removed a remote skater");
+    plugin_feed::release_hidden("test");
+    frame(540);
+    check(peer.visible && !peer.render_hidden && removal_reason.empty(), "Hidden skater did not return");
+
+    const auto distance = s.player_distance;
+    s.player_distance = 75.f;
+    const auto move = [&](std::uint64_t ms, float metres) {
+        tick_frame.pose.root.position[0] = metres;
+        s.next_shown_rank = 0;
+        frame(ms);
+    };
+    simulated_skater = 1;
+    hidden_poses = collisions_cleared = 0;
+    move(550, 85.f);
+    check(peer.visible && !peer.distance_remove_at, "Lost the distance margin for a visible skater");
+    move(560, 100.f);
+    check(!peer.visible && peer.distance_remove_at == start + 5560000 && removal_reason.empty() &&
+          hidden_poses == 1 && collisions_cleared == 1, "Crossing the limit did not hide and keep the skater");
+    new_skaters_wait = true;
+    move(580, 0.f);
+    check(peer.visible && !peer.distance_remove_at && simulated_skater && !peer.next_spawn && removal_reason.empty(),
+          "A quick return rebuilt a skater or kept the respawn delay");
+    new_skaters_wait = false;
+    move(600, 100.f);
+    frame(5599);
+    check(!peer.visible && simulated_skater && hidden_poses == 2 && removal_reason.empty(),
+          "A second trip out lost its own five seconds or hid the skater twice");
+    frame(5600);
+    check(!peer.visible && !simulated_skater && !peer.distance_remove_at && removed_player == peer.member.id &&
+          removal_reason == "too far" && peer.next_spawn == start + 8600000,
+          "Distance removal lost its reason or changed the respawn delay");
+
+    const auto resume = [&](std::uint64_t ms) {
+        peer.next_spawn = 0;
+        peer.poses.clear();
+        ++at.sequence;
+        at.time_us = start + ms * 1000;
+        check(peer.poses.push(at, at.time_us), "Fresh pose rejected");
+        removal_reason = {};
+        move(ms, 0.f);
+        check(peer.visible, "Skater did not come back in range");
+        simulated_skater = 1;
+    };
+    resume(5700);
+    frame(13700);
+    check(peer.visible && removal_reason.empty(), "A held pose caused an early removal");
+    frame(13701);
+    check(!peer.visible && removal_reason == "no pose data", "Expired poses lost their removal reason");
+    resume(14000);
+    move(14100, 100.f);
+    simulated_skater = 0;
+    frame(14200);
+    check(!peer.visible && !peer.distance_remove_at && removal_reason == "skater lost while out of range",
+          "An externally destroyed skater left its board or timer behind");
+    resume(14300);
+    move(14400, 100.f);
+    check(peer.distance_remove_at && removal_reason.empty(), "A skater was not kept before the map change");
+    clear_world(s, start + 14500000);
+    check(!peer.distance_remove_at && !simulated_skater && removal_reason == "peer reset",
+          "A map change kept an out-of-range skater");
+    tick_frame.pose.root.position[0] = 0.f;
+    s.player_distance = distance;
+    check(!peer_player_id, "Player ID leaked out of the render pass");
     stop(s, "Skater checks complete");
     tick_frame = {};
     std::cout << "Skaters: nobody new behind a black screen, and everyone after it passed.\n";
