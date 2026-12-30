@@ -315,7 +315,8 @@ bool show_remote(std::uintptr_t, std::uintptr_t, const NativeFrame &, const Pose
     shown_at = now_us();
     return true;
 }
-void remove_remote(std::uintptr_t) noexcept {}
+std::string_view removal_reason;
+void remove_remote(std::uintptr_t, const char *reason) noexcept { removal_reason = reason; }
 void update_remote_cosmetics(std::uintptr_t, const NativeFrame &, const Appearance &, std::uint64_t, std::string &) {}
 std::uint64_t remote_pose_updates() noexcept { return 0; }
 std::uint64_t remote_board_pose_updates() noexcept { return 0; }
@@ -548,6 +549,33 @@ void skater_hold_checks() {
     frame(520);
     check(peer.visible, "A player who was shown went with a black screen");
     new_skaters_wait = false;
+
+    // Hiding moves the actor out of sight. Only distance or missing data should tear it down.
+    removal_reason = {};
+    plugin_feed::hide("test", peer.member.id, true);
+    frame(530);
+    check(peer.visible && peer.render_hidden && removal_reason.empty(), "Hiding removed a remote skater");
+    plugin_feed::release_hidden("test");
+    frame(540);
+    check(peer.visible && !peer.render_hidden && removal_reason.empty(), "Hidden skater did not return");
+
+    const auto distance = s.player_distance;
+    s.player_distance = 75.f;
+    tick_frame.pose.root.position[0] = 100.f;
+    s.next_shown_rank = 0;
+    frame(550);
+    check(!peer.visible && removal_reason == "too far" && peer.next_spawn == start + 3550000,
+          "Distance removal lost its reason or changed the respawn delay");
+    tick_frame.pose.root.position[0] = 0.f;
+    s.player_distance = distance;
+    s.next_shown_rank = 0;
+    peer.next_spawn = 0;
+    removal_reason = {};
+    frame(560);
+    frame(8000);
+    check(peer.visible && removal_reason.empty(), "A held pose caused an early removal");
+    frame(8001);
+    check(!peer.visible && removal_reason == "no pose data", "Expired poses lost their removal reason");
     stop(s, "Skater checks complete");
     tick_frame = {};
     std::cout << "Skaters: nobody new behind a black screen, and everyone after it passed.\n";

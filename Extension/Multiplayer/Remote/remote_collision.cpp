@@ -1,4 +1,5 @@
 #include "remote_collision.h"
+#include "remote_timing.h"
 #include "Extension/Multiplayer/Session/peer_slots.h"
 #include "Engine/Core/Log/logging.h"
 #include "Engine/Core/Platform/memory.h"
@@ -230,6 +231,7 @@ void update_remote_collision(std::uintptr_t base, std::uintptr_t context, const 
         auto &s = slots().current();
         solid = solid && enabled.load(std::memory_order_relaxed);
         if (!solid && !s.skater.solid && !s.board.solid) return; // nothing to do for players out of reach
+        const RemoteStep timing("update collision");
         if (!resolve(base)) return;
         const auto &n = natives();
         const auto world = current_world(n);
@@ -280,6 +282,7 @@ void update_remote_collision(std::uintptr_t base, std::uintptr_t context, const 
 }
 
 void clear_remote_collision(std::uintptr_t base) noexcept {
+    const RemoteStep timing("clear collision");
     auto &s = slots().current();
     if ((!s.skater.solid && !s.board.solid) || !resolve(base)) return;
     const auto &n = natives();

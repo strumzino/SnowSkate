@@ -981,7 +981,7 @@ std::string command(std::string_view action, std::string_view argument, std::str
             each_peer([&] {
                 auto &p = s.peers[peer_slot];
                 update_player_ui(s.base, nullptr, {});
-                remove_remote(s.base);
+                remove_remote(s.base, "retry");
                 p.render_failed = false;
                 p.far_interval = 0;
                 p.last_cosmetic_apply = 0;

@@ -1,6 +1,7 @@
 #include "native_audio.h"
 #include "native_audio_layout.h"
 #include "native_audio_binding.h"
+#include "remote_timing.h"
 #include "audio_capture.h"
 #include "native_pose_layout.h"
 #include "Engine/Core/Hooks/hooks.h"
@@ -396,6 +397,7 @@ void stop_remote_audio() noexcept {
     remote().next_binding = 0; // resolve in full next time, whatever was playing
     if (!remote().playing)
         return;
+    const RemoteStep timing("stop sound");
     remote().playing = false;
     try {
         const auto actor = remote().remote_entity.load();
@@ -441,6 +443,7 @@ void reset_audio() noexcept {
 }
 void update_remote_audio(Address base, const NativeFrame &local, const Pose &pose,
                          const AudioState &audio) noexcept {
+    const RemoteStep timing("update sound");
     auto &s = state();
     try {
         require(s.installed && base == s.base && GetCurrentThreadId() == s.client_thread,
