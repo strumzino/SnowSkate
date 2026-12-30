@@ -599,6 +599,18 @@ std::uint64_t far_sample_interval(const Peer &p, float distance) {
     if (beyond(far_half_rate_start) || p.far_interval) return 50000;
     return 0;
 }
+// Crossing the distance limit still hides the skater and board immediately. Keep just the existing
+// actors for five seconds so a short trip out and back does not need another spawn and outfit copy.
+// They get one hidden pose. The usual invisible path below stops sound and clears their UI.
+bool keep_out_of_range(Session &s, Peer &p, std::uintptr_t client, const NativeFrame &local, std::uint64_t now) {
+    if (p.distance_remove_at) return now < p.distance_remove_at;
+    if (!show_remote(s.base, client, local, out_of_sight(p.render_pose), p.native_status, true)) return false;
+    clear_remote_collision(s.base);
+    p.distance_remove_at = now + 5'000'000;
+    logging::log(logging::Level::debug, logging::Channel::runtime,
+                 "Multiplayer: player={}, slot={} out of range, keeping skater for 5 s.", p.member.id, peer_slot);
+    return true;
+}
 void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::uint64_t now) {
     if (!world_playing(s, local)) return;
     const auto started = now_us();
@@ -756,7 +768,7 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
         const bool was_visible = p.visible;
         // A far player between samples: their skater keeps its pose; sound, the label and
         // the spectate position are still refreshed (sound events are released one per frame).
-        if (was_visible && local.ready && !p.render_failed && p.far_interval && now < p.next_far_sample) {
+        if (was_visible && p.shown_wanted && local.ready && !p.render_failed && p.far_interval && now < p.next_far_sample) {
             update_developer_hoodie(s.base, remote_skater_entity(), developer_id(p), remote_skater_generation(), p.developer_hoodie,
                                     item_styles(s, p));
             update_developer_board(s.base, remote_board_entity(), developer_id(p), remote_skater_generation(), p.developer_board,
@@ -771,12 +783,18 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
         if (local.ready && !p.render_failed) {
             const bool sampled = s.mode == Mode::echo ? p.poses.sample(now, p.render_pose)
                                                        : p.poses.sample_remote(now, p.render_pose);
+            // The game can destroy a skater on its own. Release its board as well, even while hidden.
+            if (p.distance_remove_at && !remote_skater_entity()) {
+                remove_remote(s.base, "skater lost while out of range");
+                p.distance_remove_at = 0;
+            }
             // Nothing new from them for over a second (a stall here, at the host or on the way):
             // their skater stays where it was for a while longer. Taking it down and building
             // it again three seconds later is the most expensive thing a frame can do, and on
             // a busy server one slow frame made it happen to everyone at once, which made
             // the next frames slower still.
-            const bool held = !sampled && was_visible && p.poses.heard_within(now, 8000000);
+            const bool had_actor = was_visible || p.distance_remove_at != 0;
+            const bool held = !sampled && had_actor && p.poses.heard_within(now, 8000000);
             // Showing a player without an actor spawns one (native_skater_spawn.cpp).
             // Before a pose placed them, shown_wanted stayed true so their status read "Waiting for
             // player poses."; check their distance now that render_pose is known.
@@ -791,6 +809,7 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
             } else if (spawning && native_pass) {
                 p.native_status = "Waiting for another player's skater to finish spawning.";
             } else if ((sampled || held) && p.shown_wanted && p.appearance.value()) {
+                const bool returning = std::exchange(p.distance_remove_at, 0) != 0;
                 if (spawning) {
                     native_pass = true;
                     p.applied_cosmetics = 0; // the new actor wears no recipe yet
@@ -812,6 +831,9 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
                                         : spot ? moved_by(p.render_pose, *spot)
                                         : elsewhere ? placed : p.render_pose,
                                         p.native_status);
+                if (returning && p.visible)
+                    logging::log(logging::Level::debug, logging::Channel::runtime,
+                                 "Multiplayer: player={}, slot={} back in range.", p.member.id, peer_slot);
                 const auto distance = nearest_distance(p, local, view);
                 // (Placed, they are drawn every frame: the place may move every frame.)
                 p.far_interval = p.visible && !hidden && !elsewhere ? far_sample_interval(p, distance) : 0;
@@ -861,9 +883,14 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
                     remove_remote(s.base, "render failed");
                 }
             } else {
-                if (was_visible) {
-                    remove_remote(s.base, !p.shown_wanted ? "too far" : !sampled ? "no pose data" : "no outfit data");
-                    p.next_spawn = now + 3000000;
+                if (had_actor) {
+                    const bool has_data = (sampled || held) && p.appearance.value();
+                    if (!has_data || !keep_out_of_range(s, p, client, local, now)) {
+                        const auto reason = !sampled && !held ? "no pose data" : !p.appearance.value() ? "no outfit data" : "too far";
+                        remove_remote(s.base, reason);
+                        p.distance_remove_at = 0;
+                        p.next_spawn = now + 3000000;
+                    }
                 }
                 p.native_status = !p.shown_wanted ? "Further away than players are shown."
                                   : sampled       ? "Waiting for the player's cosmetic recipe."
