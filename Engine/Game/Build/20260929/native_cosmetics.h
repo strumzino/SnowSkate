@@ -7,6 +7,15 @@
 namespace dingosdk::game::build::v20260929::native_cosmetics {
 // Customization component that owns the recipe at +0x150.
 inline constexpr std::uintptr_t cosmetic_component_vtable = 0x6084c88;
+// What that component still has to work through (bytes): changed items, and a changed feed of them.
+inline constexpr std::size_t items_changed = 0x10a, feed_changed = 0x10d;
+// The appearance component beside it (engine::skater_appearance_vtable, of a skater and of a board): its items, one for
+// each slot, as a begin, an end and a capacity. An item points back at the component (+0x40), and has a bit set while what
+// goes in its slot is loaded; it is clear for an empty slot too.
+inline constexpr std::size_t appearance_items = 0x90, appearance_items_end = 0x98, appearance_owner = 0x40;
+inline constexpr std::size_t item_owner = 0x48, item_state = 0xb0;
+inline constexpr std::uint32_t item_loaded = 2;
+inline constexpr std::size_t most_appearance_items = 64;
 // Deep-copies a recipe value into a component (component, recipe).
 inline constexpr std::uintptr_t recipe_copy = 0x5230b0;
 inline constexpr std::array<unsigned char, 24> recipe_copy_prefix{

@@ -1,5 +1,7 @@
 #pragma once
 #include "Extension/Multiplayer/Net/protocol.h"
+#include "remote_outfit.h"
+#include <optional>
 
 namespace dingosdk::multiplayer {
 struct NativeFrame {
@@ -23,6 +25,8 @@ void remove_remote(std::uintptr_t base) noexcept;
 // plugin's random stand-ins.
 void update_remote_cosmetics(std::uintptr_t base, const NativeFrame &, const Appearance &, std::uint64_t player,
                              std::string &detail);
+// The current slot's, its skater and its board together. Nothing without a skater, or when it cannot be read.
+std::optional<RemoteOutfit> remote_outfit(std::uintptr_t base) noexcept;
 std::uint64_t remote_pose_updates() noexcept;
 std::uint64_t remote_board_pose_updates() noexcept;
 NativeAnimationStats remote_animation_stats() noexcept;

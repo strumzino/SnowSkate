@@ -10,4 +10,6 @@ std::optional<Appearance> capture_cosmetics(std::uintptr_t base, const NativeFra
 void apply_cosmetic_recipe(std::uintptr_t base, std::uintptr_t entity, std::uintptr_t local_entity,
                            const CosmeticRecipe &, const std::function<bool(const std::string &)> &hidden = {},
                            std::uint64_t player = 0);
+// How far a skater or a skateboard is with what it wears. Throws when it cannot be read. Client thread.
+RemoteOutfit outfit_progress(std::uintptr_t base, std::uintptr_t entity);
 } // namespace dingosdk::multiplayer
