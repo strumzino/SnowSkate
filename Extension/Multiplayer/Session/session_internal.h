@@ -110,6 +110,7 @@ struct Peer {
     std::uint64_t next_spawn{};
     // Near enough to be shown as a skater; and whether a pose has placed them yet.
     bool shown_wanted = true, placed{};
+    bool render_hidden{}; // Still has an actor, drawn out of sight.
     ReceiveBudget budget;
     PoseBuffer poses;
     Pose render_pose;

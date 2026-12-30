@@ -5,6 +5,7 @@
 #include "native_audio.h"
 #include "puppet_cost.h"
 #include "remote_collision.h"
+#include "remote_timing.h"
 #include "stand_ins.h"
 #include "Engine/Core/Log/logging.h"
 #include "Engine/Vfs/board_shapes.h"
@@ -223,6 +224,7 @@ std::uintptr_t create_actor(std::uintptr_t base, std::uintptr_t parent, std::uin
     return result[0];
 }
 void spawn(std::uintptr_t base, const NativeFrame &local) {
+    const RemoteStep timing("create skater");
     auto &r = remote();
     install(base);
     require(GetCurrentThreadId() == shared().engine_thread, "Remote spawn must run on the client thread.");
@@ -237,8 +239,8 @@ void spawn(std::uintptr_t base, const NativeFrame &local) {
     const auto source = find_source(base, local.context, local.entity);
     logging::log(
         logging::Level::info, logging::Channel::runtime,
-        "Multiplayer: creating a remote skater; local entity={:#x}, parent={:#x}, captured bones={}.",
-        local.entity, source.parent, local.pose.skater.size());
+        "Multiplayer: creating a remote skater; local entity={:#x}, parent={:#x}, captured bones={}, slot={}.",
+        local.entity, source.parent, local.pose.skater.size(), peer_slot);
     const auto created = create_actor(base, source.parent, source.blueprint, local.pose.root);
     require(created && created != local.entity, "Engine did not create an independent remote skater.");
     puppet_cost::forget_skater();
@@ -287,6 +289,7 @@ void spawn(std::uintptr_t base, const NativeFrame &local) {
     r.issue.clear();
 }
 void remove_board(std::uintptr_t base) {
+    const RemoteStep timing("remove board");
     auto &r = remote();
     r.board_ready.store(false, std::memory_order_release);
     watch(watched().board_holder, 0);
@@ -329,6 +332,7 @@ std::string show_board(std::uintptr_t base, const NativeFrame &local, const Pose
         }
         if (!r.board_entity) {
             if (GetTickCount64() < r.next_board_create) return "Waiting to show the skateboard again.";
+            const RemoteStep timing("create board");
             const auto local_board = read_native_board(readable, base, local.entity);
             if (!local_board.entity || local_board.entity != local.board_entity)
                 return "Waiting for the local skateboard blueprint.";
@@ -425,7 +429,7 @@ bool show_remote(std::uintptr_t base, std::uintptr_t client, const NativeFrame &
                     pose.board.size() <= max_board_bones,
                 "Remote pose is unavailable.");
         if (r.entity && (r.context != local.context || r.local_entity != local.entity))
-            remove_remote(base);
+            remove_remote(base, "local skater or world changed");
         if (!r.entity)
             spawn(base, local);
         require(GetCurrentThreadId() == shared().engine_thread,
@@ -466,7 +470,7 @@ bool show_remote(std::uintptr_t base, std::uintptr_t client, const NativeFrame &
         return false;
     }
 }
-void remove_remote(std::uintptr_t base) noexcept {
+void remove_remote(std::uintptr_t base, const char *reason) noexcept {
     stop_remote_audio();
     clear_remote_collision(base);
     auto &r = remote();
@@ -474,6 +478,7 @@ void remove_remote(std::uintptr_t base) noexcept {
         remove_board(base);
     } catch (...) {
     }
+    const RemoteStep timing("remove skater");
     watch(watched().component, 0);
     const auto entity = watched().entity[peer_slot].exchange(0, std::memory_order_acq_rel);
     r.generation.fetch_add(1, std::memory_order_acq_rel);
@@ -509,9 +514,13 @@ void remove_remote(std::uintptr_t base) noexcept {
         }
     } catch (...) { /* Level teardown may have already invalidated the entity. */
     }
+    if (entity)
+        logging::log(logging::Level::info, logging::Channel::runtime,
+                     "Multiplayer: removed remote skater, slot={}, reason={}.", peer_slot, reason);
 }
 void update_remote_cosmetics(std::uintptr_t base, const NativeFrame &local, const Appearance &appearance,
                              std::uint64_t player, std::string &detail) {
+    const RemoteStep timing("outfit total");
     auto &r = remote();
     try {
         require(valid_appearance(appearance), "Peer cosmetic recipe is invalid.");

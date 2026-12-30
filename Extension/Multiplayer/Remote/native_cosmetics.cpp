@@ -1,5 +1,6 @@
 #include "native_cosmetics.h"
 #include "native_cosmetics_layout.h"
+#include "remote_timing.h"
 #include "stand_ins.h"
 #include "Engine/Core/Log/logging.h"
 #include "Engine/Core/Platform/memory.h"
@@ -151,6 +152,7 @@ std::optional<Appearance> capture_cosmetics(std::uintptr_t base, const NativeFra
 void apply_cosmetic_recipe(std::uintptr_t base, std::uintptr_t entity, std::uintptr_t local_entity,
                            const CosmeticRecipe &recipe, const std::function<bool(const std::string &)> &hidden,
                            std::uint64_t player) {
+    const RemoteStep timing(recipe.key == board_recipe_key ? "board cosmetics" : "skater cosmetics");
     const CosmeticMemory memory{readable, base};
     const auto c = memory.component(entity), local = memory.component(local_entity);
     memory.check(entity != local_entity && c != local && memory.ptr(entity) == memory.ptr(local_entity) &&
