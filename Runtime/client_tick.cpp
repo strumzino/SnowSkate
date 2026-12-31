@@ -409,7 +409,8 @@ std::optional<Budget> budget_of(const Card& card) {
     // the adapter's memory instead.
     if (result && card.memory >= integrated_below)
         result->budget = (std::min)(result->budget, card.memory);
-    if (MEMORYSTATUSEX status{sizeof(status)}; result && card.memory < integrated_below && GlobalMemoryStatusEx(&status)) {
+    if (MEMORYSTATUSEX status{sizeof(status)}; result && card.memory < integrated_below && !under_macos_wine() &&
+        GlobalMemoryStatusEx(&status)) {
         const auto spare = (std::min)(status.ullAvailPhys, status.ullAvailPageFile);
         const auto room = spare > policy::kept_free ? spare - policy::kept_free : 0;
         result->budget = (std::min)(result->budget, result->usage + room);

@@ -690,7 +690,7 @@ void detail_whoever_chose_the_size() {
     later.make_pool();
     found.update(later, 8);
     check(!later.coarse() && later.pool_kb == all, "all of it, in full detail");
-    // The driver answers just once while the last pool is still there. Keep the part that fit for the map,
+    // The driver answers just once before settlement. Keep the part that fit for the map,
     // even if that was only half of 1500 + 544 MB. Give up any extra room for players.
     const auto one_budget = [&](const Memory& budget, std::uint32_t measured, std::uint32_t part) {
         Game lost{{}};
@@ -703,8 +703,16 @@ void detail_whoever_chose_the_size() {
         check(lost.kb == part && lost.coarse() == (part < map_kb(meshes, false)), "detail by the share that fit");
     };
     one_budget(high, all, map_kb(meshes, false));
+    one_budget(card_with(4600, 0), all, map_kb(meshes, false));   // the first budget comes after the old pool goes
     const auto low = card_with(1500, 544);
     one_budget(low, 1022u * 1024, 1022u * 1024);
+    Game short_on_ram{{}};
+    Load limited_by_ram(short_on_ram, meshes, unknown);
+    limited_by_ram.update(short_on_ram, leaving_level, high);
+    auto tight = unknown;
+    tight.left = 1024 * mb;
+    limited_by_ram.update(short_on_ram, waiting_for_server, tight);
+    check(short_on_ram.kb == 896 * 1024 && short_on_ram.coarse(), "the measured share still has to fit in RAM and page file");
     // A card whose size gives the map all it needs, and little of it free: no more than with the budget all along.
     constexpr std::uint32_t by_size = 3584u * 1024u;
     auto no_budget = unknown;
@@ -1247,6 +1255,20 @@ void the_map_keeps_its_part_as_the_heap_goes() {
     const auto needs = map_kb(meshes, false);
     check(needs / 1024 == 1271, "what it needs");
     constexpr std::uint32_t part = 873 * 1024;   // half of what is free with the last pool gone
+    // For a map needing 820 MB, the difference between 873 and 601 MB decides the level of detail.
+    constexpr auto smaller = 200 * mb;
+    const auto full_detail = map_kb(smaller, false);
+    Game game_with_room{{}};
+    Load medium(game_with_room, smaller, with(288, 544));
+    medium.update(game_with_room, leaving_level, with(1202, 544));
+    check(game_with_room.kb == part && full_detail / 1024 == 820, "room for the map and some players");
+    medium.update(game_with_room, starting_server, with(1202, 0));
+    medium.update(game_with_room, waiting_for_server);
+    check(game_with_room.kb == full_detail && !game_with_room.coarse(), "give up just the extra room for players");
+    game_with_room.make_pool();
+    medium.update(game_with_room, starting_level_load);
+    check(game_with_room.pool_kb == full_detail && !game_with_room.coarse(), "the map still has full detail");
+
     for (const bool known : {true, false})   // its meshes
         for (const int held : {1, 3, 8}) {   // updates in which the GPU still holds the heap the game has given up
             Game game{{}};
@@ -1306,9 +1328,18 @@ void a_mac_has_more_ram_than_wine_says() {
         if (reported) now.budget = now.reported = budget, now.usage = budget - free * mb;
         return now;
     };
+    // The card only has room for the full map later in the load. Wine still reports 1 GB of free pages.
+    for (const std::uint32_t pool : {1600u, 0u}) {
+        Game late{{}};
+        Load run(late, 1909 * mb, mac(1024, 1024, 1600));
+        check(late.kb == 896 * 1024, "limited by video memory at first");
+        run.update(late, starting_server, mac(4096, 1024, pool));
+        run.update(late, waiting_for_server, mac(4096, 1024, 0));
+        check(late.kb == most_shared_kb && !late.coarse(), "the map can grow as video memory comes back");
+    }
     for (const std::uint64_t meshes : {own_map, 53 * mb, 700 * mb, 1909 * mb}) {
         const auto needs = map_kb(meshes, true);
-        for (const std::uint64_t left : {0, 300, 1000, 1400, 1800})
+        for (const std::uint64_t left : {0, 300, 1024, 1400, 1800})
             for (const bool reported : {true, false}) {
                 Game game{{}};
                 Load run(game, meshes, mac(4000, left, 544, reported), {}, 0, 2048 * 1024);
