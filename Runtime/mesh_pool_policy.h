@@ -57,7 +57,8 @@ constexpr std::uint32_t map_kb(std::uint64_t mesh_bytes, bool limited) noexcept 
 // A map loads without it, so unlike what the map needs it is only given as far as there is room for it (first_size). A
 // limited card has it within most_shared_kb: a map with 53 MB of meshes gets up to 1147 MB there, where it got 547, and one
 // that is at that limit already no more. On a Mac there is seldom room for it by what is counted here: of its RAM Wine may
-// give only the free pages as left, 1 to 1.8 GB on one with 16 GB (client_tick.cpp, budget_of).
+// give only the free pages as left, 1 to 1.8 GB on one with 16 GB (client_tick.cpp, budget_of). What the map itself needs
+// does not go by that there (Memory::left_for_map).
 inline constexpr std::uint32_t players_kb = 600u * 1024u;
 constexpr std::uint32_t with_players_kb(std::uint32_t map_kb, bool limited) noexcept {
     return std::min(map_kb + players_kb, limited ? most_shared_kb : most_kb);
@@ -123,6 +124,12 @@ struct Memory {
     std::uint64_t budget{}, usage{}, reported{}, left{};
     std::uint32_t pool_kb{};
     bool integrated{}, limited{}, pool_seen{true};
+    bool free_pages_only{};   // `left` is less than there is: a Mac's, by Wine
+    // What RAM and page file have left as far as the map's own part goes by it. A Mac makes room as it is needed, its file
+    // cache for one, which Wine does not count (client_tick.cpp, budget_of). By the free pages alone a big map got less than
+    // the 1.25 GB it loads with there (map_kb), and with few of them the game's own 520 MB, which it does not load with. So
+    // there only the other players' room goes by them. (1 PB is more than any pool, and what is added to it still fits.)
+    constexpr std::uint64_t left_for_map() const noexcept { return free_pages_only ? 1ull << 50 : left; }
     // What the card has left now. (An integrated GPU's budget is limited to the RAM that is free. RAM that is full makes
     // room into the page file: for whether both pools fit, `left` stands for that.)
     constexpr std::uint64_t allowed() const noexcept { return integrated ? reported : budget; }
@@ -170,6 +177,12 @@ constexpr bool short_of_room(std::uint32_t kb, std::uint64_t mesh_bytes, bool li
     return mesh_bytes > own_map && kb < map_kb(mesh_bytes, limited);
 }
 
+// raised_kb by what there is, with the map's own part (`floor_kb`) by left_for_map.
+constexpr std::uint32_t beside_kb(std::uint32_t floor_kb, std::uint32_t fits_kb, const Memory& now) noexcept {
+    return std::max(raised_kb(floor_kb, fits_kb, now.pool_kb, now.unused(), now.left),
+                    std::min(floor_kb, overlap_kb(std::min(now.unused(), now.left_for_map()))));
+}
+
 // The map gets its own part first, up to what fits beside the old heap. Extra room for players
 // also needs 2 GB left over and cannot count on a guess of what that heap will give back.
 struct FirstSize { std::uint32_t floor_kb{}, kb{}; };
@@ -177,7 +190,7 @@ constexpr FirstSize first_size(std::uint64_t mesh_bytes, const Memory& now) noex
     const auto by_guess = custom_kb(mesh_bytes, now);
     const auto floor = mesh_bytes ? std::min(by_guess, map_kb(mesh_bytes, now.limited)) : by_guess;
     const auto sure = now.sure();
-    const auto kb = raised_kb(floor, custom_kb(mesh_bytes, sure), sure.pool_kb, sure.unused(), sure.left);
+    const auto kb = beside_kb(floor, custom_kb(mesh_bytes, sure), sure);
     return {std::min(floor, kb), kb};
 }
 // And the size at each look while the last map goes, from the one set now (`current_kb`). A look that does not see that map's
@@ -188,9 +201,9 @@ constexpr FirstSize first_size(std::uint64_t mesh_bytes, const Memory& now) noex
 constexpr std::uint32_t next_size(std::uint32_t floor_kb, std::uint32_t current_kb, std::uint64_t mesh_bytes, const Memory& now,
                                   std::uint32_t regrow_kb = 0) noexcept {
     // If the driver stops answering, keep at most the map's part and respect the last reduction.
-    if (!now.reported) return std::min({floor_kb, current_kb, overlap_kb(now.left)});
+    if (!now.reported) return std::min({floor_kb, current_kb, overlap_kb(now.left_for_map())});
     const auto sure = now.sure();
-    auto kb = raised_kb(floor_kb, custom_kb(mesh_bytes, sure), sure.pool_kb, sure.unused(), sure.left);
+    auto kb = beside_kb(floor_kb, custom_kb(mesh_bytes, sure), sure);
     if (kb <= current_kb) return kb;
     if (now.pool_seen && !now.pool_kb) {
         // (Without the priority that floor_kb has over the 2 GB kept for the rest of the game.)
@@ -217,18 +230,24 @@ constexpr std::uint32_t late_floor_kb(std::uint32_t floor_kb, std::uint64_t mesh
     return std::min(floor_kb, first_size(mesh_bytes, now).floor_kb);
 }
 
-// The size of one load from look to look, and why it is what it is. Once the game has given up the last heap the size does
-// not grow, but for two cases:
+// The size of one load from look to look, and why it is what it is.
+// Once the game has given up the last heap, or it cannot be read, nothing is counted on from it for the other players' room.
+// But the map keeps its own part as it was at the last look at that heap (`seen_kb`), as far as it fits beside what is there:
+// the heap still goes, the GPU only holds it for some frames more. Half of what is free without it took from that part for
+// good. By a player's log, an 8 GB card with 1202 MB free and 544 MB in the last pool, a map that needs 1272 MB would have
+// come down from 873 MB to 601.
+// From then on the size does not grow, but for two cases:
 // - No budget had been reported yet. The size by the card's then says nothing of what is free, and the first budget decides
 //   as it would have as the load was asked for.
-// - Only the last heap kept the map from the room it needs. The GPU holds it for some frames more. When it has let go, the map
-//   gets its own part back, and the other players' room does not come back.
+// - Only the last heap, still held by the GPU, kept the map from the room it needs. When that has let go, the map gets its
+//   own part, and the other players' room does not come back.
 // Either way the reading that lets it grow shows memory that is free by then: half of it, room beside whatever is still
 // there, and 2 GB of RAM and page file over, with nothing counted on from the last heap. A size that was lowered for any other
 // reason stays lowered (`pressed`): what took that memory can take it again before the pool is made.
 struct Sizing {
     std::uint64_t mesh_bytes{};
     std::uint32_t floor_kb{};   // the map's own part, while it fits beside the old heap
+    std::uint32_t seen_kb{};    // and what it was at the last look that saw that heap, 0 before there was one
     bool by_budget{};           // whether a budget has been reported for this load
     bool pressed{};
     LastPool last_pool{};
@@ -244,8 +263,8 @@ struct Sizing {
             return size.kb;
         }
         const auto by_card = [&](std::uint64_t left) { return by_card_kb(card_kb, mesh_bytes, now.limited, left); };
-        pressed = by_card(now.left + held()) < by_card(~std::uint64_t{});
-        return floor_kb = by_card(now.left);
+        pressed = by_card(now.left_for_map() + held()) < by_card(~std::uint64_t{});
+        return floor_kb = by_card(now.left_for_map());
     }
     // At each look from then on. `settled`: the size has been settled, and this only checks that it still fits.
     constexpr std::uint32_t next(std::uint32_t current_kb, Memory now, bool settled) noexcept {
@@ -253,12 +272,14 @@ struct Sizing {
         const auto needs = map_kb(mesh_bytes, now.limited);
         if (!now.reported) {
             // (RAM and page file are all there is to go by.)
-            if (overlap_kb(now.left + held()) < std::min(floor_kb, current_kb)) pressed = true;
-            if (!settled) return next_size(floor_kb, current_kb, mesh_bytes, now);
+            if (overlap_kb(now.left_for_map() + held()) < std::min(kept_kb(), current_kb)) pressed = true;
+            if (!settled) return next_size(kept_kb(), current_kb, mesh_bytes, now);
             // An answer that is missing now does not take back what the last one allowed. The room for other players still has
             // to leave 2 GB.
             const auto sure = now.sure();
-            return raised_kb(std::min(current_kb, std::max(floor_kb, needs)), current_kb, sure.pool_kb, sure.left, sure.left);
+            const auto own_kb = std::min(current_kb, std::max(floor_kb, needs));
+            return std::max(raised_kb(own_kb, current_kb, sure.pool_kb, sure.left, sure.left),
+                            std::min(own_kb, overlap_kb(now.left_for_map())));
         }
         std::uint32_t regrow_kb{};
         if (!by_budget) {
@@ -269,10 +290,15 @@ struct Sizing {
         // While the last heap is still there the size can grow again, so only the last look at it counts.
         pressed = (last_pool.released && pressed) || !fits_without_last(now);
         if (!pressed) regrow_kb = std::max(regrow_kb, needs);
-        return next_size(floor_kb, current_kb, mesh_bytes, now, regrow_kb);
+        const bool there = now.pool_seen && now.pool_kb;
+        const auto kb = next_size(there ? floor_kb : kept_kb(), current_kb, mesh_bytes, now, regrow_kb);
+        // (With its meshes not known, all of it is the map's own, as in first_size.)
+        if (there) seen_kb = mesh_bytes ? std::min(kb, needs) : kb;
+        return kb;
     }
 
 private:
+    constexpr std::uint32_t kept_kb() const noexcept { return std::max(floor_kb, seen_kb); }
     constexpr std::uint64_t held() const noexcept { return std::uint64_t{last_pool.held_kb} * 1024; }
     // Whether the map would have the room it needs without the last heap. This only tells why a size is short. The GPU may
     // have let go of that heap already, so no size is given by it.

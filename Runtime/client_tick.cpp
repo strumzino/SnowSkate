@@ -417,7 +417,7 @@ std::optional<Budget> budget_of(const Card& card) {
     return result;
 }
 // What the PC's RAM and page file have left together, in bytes: what the process can still commit. 0 when Windows
-// does not say.
+// does not say. On a Mac Wine may give only the free pages (budget_of), which is less than there is.
 std::uint64_t ram_and_page_file_left() {
     MEMORYSTATUSEX status{sizeof(status)};
     return GlobalMemoryStatusEx(&status) ? status.ullAvailPageFile : 0;
@@ -570,7 +570,8 @@ void lower(bool coarser, std::string_view why) {
 mesh_pool::policy::Memory mesh_pool_memory(const mesh_pool::Card& card, const mesh_pool::Budget& budget,
                                            const std::optional<mesh_pool::Pool>& pool) {
     return {budget.budget, budget.usage, budget.reported, mesh_pool::ram_and_page_file_left(),
-            pool ? pool->whole_kb : mesh_pool_made_kb, mesh_pool::integrated(card), card.limited, pool.has_value()};
+            pool ? pool->whole_kb : mesh_pool_made_kb, mesh_pool::integrated(card), card.limited, pool.has_value(),
+            under_macos_wine()};
 }
 // Just before a level load is submitted (the pools are re-created at its start, from the setting):
 // what the map's meshes need (the game's own size for its own maps) and as much of the room for other
