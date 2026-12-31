@@ -1289,6 +1289,43 @@ void the_map_keeps_its_part_as_the_heap_goes() {
     check(after.kb == stock_kb && after.coarse(), "the game's own size on a full card");
 }
 
+// A Mac with 16 GB, of whose RAM Wine gives only the free pages as left. The map gets what it did before those counted, and
+// only the other players' room goes by them.
+void a_mac_has_more_ram_than_wine_says() {
+    const auto mac = [](std::uint64_t free, std::uint64_t left, std::uint32_t pool_mb, bool reported = true) {
+        constexpr std::uint64_t budget = 11800 * mb;
+        Memory now{0, 0, 0, left * mb, pool_mb * 1024, false, true, true, true};
+        if (reported) now.budget = now.reported = budget, now.usage = budget - free * mb;
+        return now;
+    };
+    for (const std::uint64_t meshes : {own_map, 53 * mb, 700 * mb, 1909 * mb}) {
+        const auto needs = map_kb(meshes, true);
+        for (const std::uint64_t left : {0, 300, 1000, 1400, 1800})
+            for (const bool reported : {true, false}) {
+                Game game{{}};
+                Load run(game, meshes, mac(4000, left, 544, reported), {}, 0, 2048 * 1024);
+                check(game.kb == needs, "all the map needs as it is asked for");
+                run.update(game, leaving_level, mac(4000, left, 544, reported));
+                run.update(game, starting_server, mac(4000, left, 0, reported));
+                for (const unsigned state : {6u, 6u, 6u, 7u}) run.update(game, state);
+                game.make_pool();
+                run.update(game, starting_level_load);
+                check(game.pool_kb == needs && !game.coarse(), "and to the end");
+            }
+        // Room for others only by what Wine gives as left, 2 GB kept.
+        const auto roomy = first_size(meshes, mac(4000, 6000, 544));
+        check(roomy.kb == with_players_kb(needs, true) && roomy.floor_kb == needs, "all of their room");
+        check(next_size(roomy.floor_kb, roomy.kb, meshes, mac(4000, 1800, 0)) == needs, "taken back, and nothing of the map's part");
+        // Video memory counts as on any card.
+        const auto tight = first_size(meshes, mac(900, 300, 1600));
+        check(tight.kb == std::min(needs, 772u * 1024), "what fits beside the last pool");
+        // A Steam Deck's RAM is what it says.
+        auto deck = mac(4000, 700, 544);
+        deck.free_pages_only = false;
+        check(first_size(meshes, deck).kb == std::min(needs, 572u * 1024), "it has to fit there");
+    }
+}
+
 // A card whose memory is the PC's RAM, and nothing known of the map, of the budget, or of either.
 void the_shared_memory_limit_without_a_budget() {
     const auto reading = [](std::uint64_t left, bool reported) {
@@ -1653,6 +1690,7 @@ int main() {
         ram_counts_between_two_tries_of_the_driver();
         a_size_that_was_short_for_a_reason_that_ended();
         the_map_keeps_its_part_as_the_heap_goes();
+        a_mac_has_more_ram_than_wine_says();
         the_shared_memory_limit_without_a_budget();
         the_new_pool_is_looked_for();
         a_change_of_detail_that_fails();
