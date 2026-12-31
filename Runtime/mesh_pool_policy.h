@@ -217,18 +217,24 @@ constexpr std::uint32_t late_floor_kb(std::uint32_t floor_kb, std::uint64_t mesh
     return std::min(floor_kb, first_size(mesh_bytes, now).floor_kb);
 }
 
-// The size of one load from look to look, and why it is what it is. Once the game has given up the last heap the size does
-// not grow, but for two cases:
+// The size of one load from look to look, and why it is what it is.
+// Once the game has given up the last heap, or it cannot be read, nothing is counted on from it for the other players' room.
+// But the map keeps its own part as it was at the last look at that heap (`seen_kb`), as far as it fits beside what is there:
+// the heap still goes, the GPU only holds it for some frames more. Half of what is free without it took from that part for
+// good. By a player's log, an 8 GB card with 1202 MB free and 544 MB in the last pool, a map that needs 1272 MB would have
+// come down from 873 MB to 601.
+// From then on the size does not grow, but for two cases:
 // - No budget had been reported yet. The size by the card's then says nothing of what is free, and the first budget decides
 //   as it would have as the load was asked for.
-// - Only the last heap kept the map from the room it needs. The GPU holds it for some frames more. When it has let go, the map
-//   gets its own part back, and the other players' room does not come back.
+// - Only the last heap, still held by the GPU, kept the map from the room it needs. When that has let go, the map gets its
+//   own part, and the other players' room does not come back.
 // Either way the reading that lets it grow shows memory that is free by then: half of it, room beside whatever is still
 // there, and 2 GB of RAM and page file over, with nothing counted on from the last heap. A size that was lowered for any other
 // reason stays lowered (`pressed`): what took that memory can take it again before the pool is made.
 struct Sizing {
     std::uint64_t mesh_bytes{};
     std::uint32_t floor_kb{};   // the map's own part, while it fits beside the old heap
+    std::uint32_t seen_kb{};    // and what it was at the last look that saw that heap, 0 before there was one
     bool by_budget{};           // whether a budget has been reported for this load
     bool pressed{};
     LastPool last_pool{};
@@ -253,8 +259,8 @@ struct Sizing {
         const auto needs = map_kb(mesh_bytes, now.limited);
         if (!now.reported) {
             // (RAM and page file are all there is to go by.)
-            if (overlap_kb(now.left + held()) < std::min(floor_kb, current_kb)) pressed = true;
-            if (!settled) return next_size(floor_kb, current_kb, mesh_bytes, now);
+            if (overlap_kb(now.left + held()) < std::min(kept_kb(), current_kb)) pressed = true;
+            if (!settled) return next_size(kept_kb(), current_kb, mesh_bytes, now);
             // An answer that is missing now does not take back what the last one allowed. The room for other players still has
             // to leave 2 GB.
             const auto sure = now.sure();
@@ -269,10 +275,15 @@ struct Sizing {
         // While the last heap is still there the size can grow again, so only the last look at it counts.
         pressed = (last_pool.released && pressed) || !fits_without_last(now);
         if (!pressed) regrow_kb = std::max(regrow_kb, needs);
-        return next_size(floor_kb, current_kb, mesh_bytes, now, regrow_kb);
+        const bool there = now.pool_seen && now.pool_kb;
+        const auto kb = next_size(there ? floor_kb : kept_kb(), current_kb, mesh_bytes, now, regrow_kb);
+        // (With its meshes not known, all of it is the map's own, as in first_size.)
+        if (there) seen_kb = mesh_bytes ? std::min(kb, needs) : kb;
+        return kb;
     }
 
 private:
+    constexpr std::uint32_t kept_kb() const noexcept { return std::max(floor_kb, seen_kb); }
     constexpr std::uint64_t held() const noexcept { return std::uint64_t{last_pool.held_kb} * 1024; }
     // Whether the map would have the room it needs without the last heap. This only tells why a size is short. The GPU may
     // have let go of that heap already, so no size is given by it.
