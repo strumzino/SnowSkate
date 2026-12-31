@@ -690,12 +690,21 @@ void detail_whoever_chose_the_size() {
     later.make_pool();
     found.update(later, 8);
     check(!later.coarse() && later.pool_kb == all, "all of it, in full detail");
-    // And not known again at the last look.
-    Game lost{{}};
-    Load gone(lost, meshes, unknown);
-    gone.update(lost, 14, high);
-    gone.update(lost, 5, unknown);
-    check(lost.kb == stock_kb, "no more than the card's size without it");
+    // The driver answers just once while the last pool is still there. Keep the part that fit for the map,
+    // even if that was only half of 1500 + 544 MB. Give up any extra room for players.
+    const auto one_budget = [&](const Memory& budget, std::uint32_t measured, std::uint32_t part) {
+        Game lost{{}};
+        Load gone(lost, meshes, unknown);
+        gone.update(lost, leaving_level, budget);
+        check(lost.kb == measured, "what the one budget allows");
+        gone.update(lost, starting_server, unknown);
+        check(lost.kb == part, "only the map's measured share without another budget");
+        gone.update(lost, waiting_for_server, unknown);
+        check(lost.kb == part && lost.coarse() == (part < map_kb(meshes, false)), "detail by the share that fit");
+    };
+    one_budget(high, all, map_kb(meshes, false));
+    const auto low = card_with(1500, 544);
+    one_budget(low, 1022u * 1024, 1022u * 1024);
     // A card whose size gives the map all it needs, and little of it free: no more than with the budget all along.
     constexpr std::uint32_t by_size = 3584u * 1024u;
     auto no_budget = unknown;
@@ -706,7 +715,6 @@ void detail_whoever_chose_the_size() {
     no_budget.left = 900 * mb;
     fallback.update(constrained, waiting_for_server, no_budget);
     check(constrained.kb == 772 * 1024 && constrained.coarse(), "check that again at settlement");
-    const auto low = card_with(1500, 544);
     // Waiting for server is the last chance to catch a budget, even within the 200 ms between retries.
     for (const unsigned delay : {16u, 100u, 199u, 200u}) {
         Game quick{{}};
