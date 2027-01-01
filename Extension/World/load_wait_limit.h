@@ -28,8 +28,6 @@ bool install(std::uintptr_t base) noexcept;
 bool holds_picture() noexcept;
 // A teleport to `spot` has just started: its black screen may end once there is ground there. Any thread.
 void going_to(const std::array<float, 3>& spot) noexcept;
-// What holds the screen now, and what of the world is not all there, for the log. Client thread.
-std::string holding();
 // A black screen that has been up for a while (load_wait_policy.h, cover_after): the share of the models the game has
 // loaded of those it wants now, 0 to 1, or no number when that is not known. The share falls when more is asked for.
 // Nothing while no screen is held. Any thread.

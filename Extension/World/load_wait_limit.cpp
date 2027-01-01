@@ -39,7 +39,7 @@ constexpr std::array holders{Holder{lw::teleport_manager, lw::teleport_wait},
 // The client thread's alone: the update runs nowhere else.
 ScreenWatch watch;
 
-std::atomic<Address> flow{}; // the manager, once its update ran; holding() asks it too
+std::atomic<Address> flow{}; // the manager, once its update ran
 
 // For covered(): the seconds the screen has been held, 0 while it is not, the share of the meshes loaded, and when the
 // update said so. The update runs every frame, so one that has said nothing for longer than `cover_fresh` holds no screen
@@ -172,18 +172,6 @@ std::string behind(Address manager) {
     return text.empty() ? "nothing" : text;
 }
 
-// What the streaming of the meshes says of itself. Its count goes up with every update of it: a count that stands still
-// between two lines of the log is a streaming that does not run, one that moves waits for something that does not come.
-std::string mesh_state() {
-    const auto streaming = at<Address>(image + lw::mesh_streaming);
-    if (!streaming) return "not there";
-    const auto count = at<std::uint32_t>(streaming + lw::mesh_counter);
-    const auto copy = streaming + lw::mesh_copies + (count & 1) * lw::mesh_copy_size;
-    const auto done = [&](std::uint32_t byte) { return at<std::uint8_t>(copy + byte) ? "done" : "not done"; };
-    return std::format("{}, forced loads {}, all {}, update {}", at<std::uint8_t>(copy + lw::mesh_enabled) ? "on" : "off",
-                       done(lw::mesh_forced_done), done(lw::mesh_all_done), count);
-}
-
 std::string_view reason(Fallback why) noexcept {
     switch (why) {
         case Fallback::loaded_at_low: return "map there at low quality, loading stopped";
@@ -225,8 +213,8 @@ std::string describe(Address manager, const ScreenWaits& screen) {
                             wait.over ? " (over)" : "");
     }
     if (text.empty()) text = "neither the teleport nor the picture waits";
-    return std::format("{}; {} wait(s) in all; the map's sections: {}; short of high: {}; mesh streaming: {}",
-                       text, screen.count, quality_name(screen.sections), behind(manager), mesh_state());
+    return std::format("{}; {} wait(s) in all; the map's sections: {}; short of high: {}",
+                       text, screen.count, quality_name(screen.sections), behind(manager));
 }
 
 // Recheck both holders before changing either. A provider or ground check
@@ -319,12 +307,6 @@ template <class Bytes> bool same(Address base, Address rva, const Bytes& expecte
 bool holds_picture() noexcept {
     const auto said = held_at.load(std::memory_order_relaxed);
     return said && GetTickCount64() - said <= held_fresh;
-}
-
-std::string holding() {
-    const auto manager = flow.load(std::memory_order_acquire);
-    if (!manager) return "not known";
-    return describe(manager, observe(manager));
 }
 
 std::optional<Cover> covered() noexcept {

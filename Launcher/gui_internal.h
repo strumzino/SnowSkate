@@ -372,8 +372,7 @@ private:
     std::optional<std::string> prompt(const update::Prompt& prompt);
     void set(Phase phase, std::string status, std::string detail = {}, float progress = -1);
     void set_progress(std::string detail, float progress);
-    // `steps`: what the player can do about it, where that takes more than the STATUS tile can say, for Copy details.
-    void fail(const std::string& message, std::string steps = {});
+    void fail(const std::string& message);
     std::optional<update::Config> config();
     update::Progress progress_for(std::string label);
     bool launcher_outdated(const update::Config& config) const;
