@@ -81,6 +81,19 @@ struct Ledger {
     Live total{};
     std::array<Period, 4> periods{};
     Count reused{};
+    // Placements into heaps that predate this map show whether the game uses them again.
+    // A placement can alias another, so count events, never add their bytes to the total.
+    unsigned placement_level{};
+    Count old_crowd_textures{}, old_crowd_buffers{};
+    void placed(unsigned level, Stamp heap, bool buffer) noexcept {
+        if (heap.kind != Kind::heap || !heap.crowd || heap.level >= level) return;
+        if (placement_level != level) {
+            placement_level = level;
+            old_crowd_textures = old_crowd_buffers = 0;
+        }
+        if (buffer) ++old_crowd_buffers;
+        else ++old_crowd_textures;
+    }
     void change(Stamp stamp, Count bytes, bool add) noexcept {
         total.change(stamp.kind, bytes, add);
         auto& group = periods[stamp.level % periods.size()];

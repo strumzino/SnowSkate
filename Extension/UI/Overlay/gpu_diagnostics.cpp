@@ -346,9 +346,12 @@ void report_crowd(const char* event) noexcept {
         const auto& all = counts.total;
         logging::log(logging::Level::info, logging::Channel::graphics,
             "Crowd trace live load={} ms={} event={} default_heap_bytes={} committed_texture_bytes={} "
-            "committed_buffer_bytes={} other_bytes={} placed_textures={} placed_buffers={} reserved={} unknown_size={} reused={}",
+            "committed_buffer_bytes={} other_bytes={} placed_textures={} placed_buffers={} reserved={} unknown_size={} reused={} "
+            "textures_on_old_crowd_heaps={} buffers_on_old_crowd_heaps={}",
             id, now, event, all.heaps, all.textures, all.buffers, all.other, all.placed_textures, all.placed_buffers,
-            all.reserved, all.unknown, counts.reused);
+            all.reserved, all.unknown, counts.reused,
+            counts.placement_level == id ? counts.old_crowd_textures : 0,
+            counts.placement_level == id ? counts.old_crowd_buffers : 0);
         const auto period = [&](unsigned created) {
             const auto group = counts.at(created);
             const auto& live = group.live;
@@ -514,7 +517,9 @@ void note_resource(void** out, void* heap, std::uint64_t offset,
         // (A buffer placed in a heap gives the heap's GPU address, and the heap's gives a texture's.)
         if (const auto found = heap ? m.live.find(heap) : m.live.end(); found != m.live.end()) {
 #if defined(DINGOSDK_DEV_TOOLS)
-            m.large.placed(found->second.heap_id, made.bytes, desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER);
+            const bool is_buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+            m.large.placed(found->second.heap_id, made.bytes, is_buffer);
+            m.ledger.placed(mesh_trace::current(), found->second.stamp, is_buffer);
 #endif
             if (made.gpu && !found->second.gpu) {
                 found->second.gpu = made.gpu - offset;

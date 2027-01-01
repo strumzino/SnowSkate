@@ -1847,6 +1847,18 @@ void crowd_tests() {
     t::Ledger totals;
     const t::Stamp old{2, false, K::heap}, texture{2, true, K::texture}, shared{1, false, K::buffer};
     const t::Stamp alias{2, true, K::placed_texture}, tile{2, true, K::reserved}, staged{2, true, K::other};
+    const t::Stamp prior_heap{2, true, K::heap};
+    totals.placed(2, prior_heap, true);
+    totals.placed(3, old, true);
+    totals.placed(3, alias, false);
+    check(!totals.placement_level, "ignore same-map, non-crowd and non-heap placements");
+    totals.placed(3, prior_heap, true);
+    totals.placed(3, prior_heap, false);
+    check(totals.placement_level == 3 && totals.old_crowd_buffers == 1 && totals.old_crowd_textures == 1 &&
+          !totals.total.device(), "count reuse without double-counting memory");
+    totals.placed(4, prior_heap, false);
+    check(totals.placement_level == 4 && !totals.old_crowd_buffers && totals.old_crowd_textures == 1,
+          "each map has its own placement counts");
     totals.change(old, 1162 * mb, true);
     totals.change(texture, 160 * mb, true);
     totals.change(shared, 32 * mb, true);
