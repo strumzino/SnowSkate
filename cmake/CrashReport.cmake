@@ -66,3 +66,8 @@ if(DINGOSDK_BUILD_CRASH_REPORT_TESTS)
     add_test(NAME crash_report COMMAND dingosdk_crash_report_tests "${CMAKE_CURRENT_BINARY_DIR}/crash-report-fixtures")
     set_tests_properties(crash_report PROPERTIES TIMEOUT 90)
 endif()
+
+# The pre-554 menu exceeds the normal COFF section limit with CI's embedded debug info.
+if(MSVC AND DINGOSDK_OBJECT_DEBUG_INFO)
+    set_property(SOURCE Extension/UI/NativeMenu/native_menu.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
