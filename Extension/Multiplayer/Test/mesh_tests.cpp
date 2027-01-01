@@ -2831,6 +2831,7 @@ void travel_checks() {
         test.run(60);
         const auto deadline = guest.map_fetch_deadline;
         const auto *peer = find_peer(guest, guest.host_id);
+        check(guest.players_before_travel == 2, "The previous map's population was lost during download");
         check(deadline && guest.travelling && guest.fetching_since && peer && peer->handshaken,
               "The joined guest did not start fetching the new map");
         // Keep exchanging readiness messages for longer than the six-minute load limit.
@@ -2847,6 +2848,7 @@ void travel_checks() {
         test.run(60);
         test.connected();
         check(!guest.travelling && !guest.map_fetch_deadline, "Completed travel kept the download deadline");
+        check(!guest.players_before_travel, "The previous population survived arrival on the new map");
         map_package_lookup.store(nullptr);
     }
     for (const unsigned count : {2U, 8U}) {

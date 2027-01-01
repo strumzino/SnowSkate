@@ -174,6 +174,7 @@ void stop(Session &s, std::string reason) {
     if (had_crowd) mesh_trace::checkpoint("after_reset");
 #endif
     s.public_host = s.started_map = s.roster_dirty = false;
+    s.players_before_travel = 0;
     s.awaiting_map = s.join_map_authorized = s.map_load_submitted = false;
     s.join_started = s.last_map_request = s.last_map_load_check = 0;
     s.join_destination.clear();
@@ -232,6 +233,7 @@ void stop(Session &s, std::string reason) {
 // Release world-owned objects and buffered state, keeping Steam connections,
 // admission, password challenges and stable member slots intact.
 void clear_world(Session &s, std::uint64_t now) {
+    if (s.started_map) s.players_before_travel = player_count(s);
 #if defined(DINGOSDK_DEV_TOOLS)
     const bool had_crowd = mesh_trace::leaving();
 #endif
@@ -1196,6 +1198,10 @@ void render(Session &s, std::uintptr_t client, const NativeFrame &local, std::ui
 }
 } // namespace
 void note_player_input() noexcept { note_input(); }
+unsigned map_change_players() noexcept {
+    const auto &s = session();
+    return s.travelling && !s.local_reload ? s.players_before_travel : 0;
+}
 MultiplayerModel model() {
     auto &s = session();
     std::lock_guard lock(s.mutex);
@@ -1358,6 +1364,7 @@ bool observe_local_world(Session &s, const NativeFrame &local, std::string_view 
         return false;
     }
     if (local.ready && !s.awaiting_map) {
+        s.players_before_travel = 0;
         s.started_map = true;
         s.map = map;
         s.map_name = current;
