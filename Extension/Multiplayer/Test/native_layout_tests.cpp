@@ -909,6 +909,12 @@ void skater_models_regression() {
     check(look(false).dressing, "An outfit not taken up yet was missed");
     m.put(items + 0x1000 + layout::item_owner, appearance); // another component's
     check(look(false).parts == 2, "Another component's part was counted");
+#if defined(DINGOSDK_DEV_TOOLS)
+    m.put(list, std::uintptr_t{});
+    const auto partial = look(false);
+    check(partial.empty_entries == 1 && partial.other_owners == 1 && partial.parts == 1 && partial.loaded == 1,
+          "Null and foreign items must differ from absent parts");
+#endif
     m.put(appearance + layout::appearance_items + 8, list + 4);
     bool rejected{};
     try {

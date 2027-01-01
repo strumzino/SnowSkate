@@ -11,6 +11,9 @@ struct SkaterModels {
     std::uint32_t parts{}, loaded{};
     bool dressing{};   // the game has not taken up the outfit put on last
     std::string names; // the loaded parts, when asked for
+#if defined(DINGOSDK_DEV_TOOLS)
+    std::uint32_t empty_entries{}, other_owners{};
+#endif
 };
 // What to say of one player's skater, from looks at its models. Times are microseconds.
 class ModelWatch {

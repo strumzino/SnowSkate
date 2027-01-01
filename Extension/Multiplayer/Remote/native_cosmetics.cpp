@@ -1,5 +1,9 @@
 #include "native_cosmetics.h"
 #include "native_cosmetics_layout.h"
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "Extension/World/mesh_trace.h"
+#endif
+#include "Extension/World/load_wait_limit.h"
 #include "remote_timing.h"
 #include "stand_ins.h"
 #include "Engine/Core/Log/logging.h"
@@ -252,6 +256,47 @@ void apply_cosmetic_recipe(std::uintptr_t base, std::uintptr_t entity, std::uint
         "Multiplayer: peer cosmetics queued; entity={:#x}, component={:#x}, template={:#x}, slots={}.",
         entity, c, usable.key, usable.items.size());
 }
+#if defined(DINGOSDK_DEV_TOOLS)
+// Observe the local player's own geometry independently of remote creation. Read the board
+// association again on this tick because a return to marker can replace it.
+void trace_local_models(std::uintptr_t base, const NativeFrame& frame) noexcept {
+    static mesh_trace::Cadence cadence;
+    const auto id = mesh_trace::current();
+    const auto tick = GetTickCount64();
+    if (!cadence.due(id, load_wait_limit::holds_picture(), tick)) return;
+    SkaterModels body, deck;
+    NativeBoardVisual visual;
+    bool body_ok{}, visual_ok{}, deck_ok{};
+    const char* board = "absent";
+    if (frame.ready && frame.entity) {
+        try {
+            body = read_skater_models(readable, base, frame.entity, false);
+            body_ok = true;
+        } catch (...) {}
+        board = "unreadable";
+        try {
+            const auto owned = read_native_board(readable, base, frame.entity);
+            if (!owned.entity) board = "unbound";
+            else {
+                board = "bound";
+                visual = read_native_board_visual(readable, base, owned.entity);
+                visual_ok = true;
+                const CosmeticMemory memory{readable, base};
+                read_appearance_items(memory, visual.mesh, false, deck);
+                deck_ok = true;
+            }
+        } catch (...) {}
+    }
+    logging::log(logging::Level::info, logging::Channel::runtime,
+        "Mesh trace local load={} ms={} ready={} body_valid={} body_loaded={} body_owned={} body_null={} "
+        "body_foreign={} dressing={} board={} visual_valid={} initialized={} render_enabled={} entries={} "
+        "deck_valid={} deck_loaded={} deck_owned={} deck_null={} deck_foreign={}",
+        id, tick, frame.ready, body_ok, body.loaded, body.parts, body.empty_entries, body.other_owners,
+        body.dressing, board, visual_ok, visual.initialized, visual.enabled, visual.meshes,
+        deck_ok, deck.loaded, deck.parts, deck.empty_entries, deck.other_owners);
+}
+#endif
+
 std::optional<SkaterModels> remote_models(std::uintptr_t base, bool names, std::string *why) noexcept {
     try {
         try {

@@ -2,6 +2,8 @@
 // (mesh_pool_policy.h), with the numbers Linux's driver and DXVK give for a Steam Deck and for cards of their own memory,
 // and those of an 8 GB card's logs.
 #include "Runtime/mesh_detail.h"
+#include "Runtime/mesh_pool_trace.h"
+#include "Extension/World/mesh_trace.h"
 #include "Runtime/mesh_pool_policy.h"
 #include <algorithm>
 #include <cstdio>
@@ -1756,10 +1758,67 @@ void when_it_is_measured() {
     check(load({4, 5, 6, 7, 8, 13}) == ".ms.l.", "from the title screen");
     check(load({13, 13, 21, 13}) == "....", "a load the game did not take");
 }
+void mesh_trace_tests() {
+    namespace trace = dingosdk::mesh_trace;
+    trace::Cadence timing;
+    check(!timing.due(0, false, 1) && timing.due(1, false, 100), "start of the first request");
+    check(!timing.due(1, false, 101) && timing.due(1, true, 102) && timing.due(1, false, 103),
+          "both edges of a very short wait are sampled");
+    check(timing.due(2, false, 104) && timing.due(2, false, 5104) && !timing.due(2, false, 6103),
+          "a second load resets the sampling interval");
+
+    trace::Provider sample{};
+    unsigned tries{};
+    const auto off = [](trace::Provider& p) { p.share = 0.273f; return true; };
+    check(trace::sample(sample, [&](trace::Provider& p) {
+        p.manager = 1;
+        p.update = ++tries == 1 ? 12u : 14u;
+        return true;
+    }, off) && tries == 4 && sample.update == 14 && !sample.enabled,
+          "even a full turn through both copies needs another read");
+    check(!trace::sample(sample, [&](trace::Provider& p) { p.manager = ++tries; return true; }, off),
+          "a replaced manager cannot say streaming is off");
+    check(!trace::sample(sample, [](trace::Provider&) { return false; }, off), "an unreadable provider is unknown");
+
+    trace::Handoff data;
+    Memory now{7256 * mb, 8700 * mb, 7256 * mb, 19205 * mb, 1405u * 1024u};
+    data.see({1, 0, now, stock_kb, true});
+    now.usage -= 100 * mb;
+    data.see({2, 5, now, stock_kb, true});
+    now.pool_seen = false;
+    data.see({3, 5, now, stock_kb, true});
+    now.pool_seen = true;
+    now.pool_kb = 0;
+    data.see({4, 5, now, stock_kb, true});
+    check(data.in_six == 0 && data.first_unknown.tick == 3 && data.first_empty.tick == 4, "the game skipped waiting");
+    check(data.best_live.tick == 2 && data.first.balance() == -1444 * 1048576LL, "over-budget readings stay distinct");
+    now.reported = 0;
+    data.see({5, 6, now, stock_kb, true});
+    check(data.in_six == 1 && data.samples == 5 && data.best_empty.tick == 4, "missing budget is never the best reading");
+
+    trace::Heaps heaps;
+    check(!heaps.create(1, 1, 2), "small heaps stay out of the log");
+    const auto a = heaps.create(1405 * mb, 10, 3);
+    const auto b = heaps.create(544 * mb, 20, 4);
+    heaps.placed(a, 10, true);
+    heaps.placed(b, 20, true);
+    heaps.placed(b, 50, false);
+    heaps.release(a, 25);
+    const auto seen = heaps.take();
+    check(a && b && a != b && seen.slots[0].released > seen.slots[1].created && seen.slots[0].writes == 10,
+          "heap overlap is visible within a single polling interval");
+    check(seen.slots[1].writes == 20 && seen.slots[1].textures == 1 && !heaps.take().slots[1].dirty, "no duplicate report");
+    const auto c = heaps.create(544 * mb, 30, 5);
+    heaps.release(a, 35);
+    check(c != a && !heaps.take().slots[0].released, "old releases do not retire a new slot");
+    for (std::size_t i = 2; i < heaps.slots.size(); ++i) heaps.create(600 * mb, 40, 5);
+    check(!heaps.create(600 * mb, 41, 5) && heaps.take().lost == 1, "bounded tracking reports a dropped heap");
+}
 } // namespace
 
 int main() {
     try {
+        mesh_trace_tests();
         whose_memory_it_is();
         what_a_map_gets();
         on_integrated_graphics();

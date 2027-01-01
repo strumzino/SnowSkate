@@ -1,5 +1,8 @@
 #include "Engine/Core/Log/logging.h"
 #include "gpu_diagnostics.h"
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "Extension/World/mesh_trace.h"
+#endif
 #include "Engine/Core/Hooks/hooks.h"
 #include "Engine/Core/Debug/crash_report.h"
 #include "Engine/Core/Platform/user_data_paths.h"
@@ -172,6 +175,9 @@ namespace {
 // budget, Windows moves the game's memory out of the card, and a game that does not bring it back
 // before use reads memory that is not there. The last figures before a GPU failure say whether
 // that is how it came about.
+#if defined(DINGOSDK_DEV_TOOLS)
+void report_large_heaps() noexcept;
+#endif
 void watch_video_memory(LUID adapter_luid) {
     SetThreadDescription(GetCurrentThread(), L"ReSkate video memory watch");
     ComPtr<IDXGIFactory4> factory;
@@ -183,6 +189,9 @@ void watch_video_memory(LUID adapter_luid) {
     std::uint64_t said{};
     bool was_near{}, was_over{};
     for (;;) {
+#if defined(DINGOSDK_DEV_TOOLS)
+        report_large_heaps();
+#endif
         DXGI_QUERY_VIDEO_MEMORY_INFO local{}, shared{};
         if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) &&
             SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared)) && local.Budget) {
@@ -274,6 +283,9 @@ struct Allocation {
     bool ranged{};  // (in Memory::ranges, under gpu)
     Frames created, freed;
     ULONGLONG freed_at{};
+#if defined(DINGOSDK_DEV_TOOLS)
+    std::uint64_t heap_id{};
+#endif
 };
 constexpr std::size_t freed_kept = 32768;
 struct Memory {
@@ -281,6 +293,9 @@ struct Memory {
     std::unordered_map<void*, Allocation> live;
     std::vector<Allocation> freed = std::vector<Allocation>(freed_kept);
     std::uint64_t freed_count{}, made_count{};
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::Heaps large;
+#endif
     ID3D12Device* device{};
     // The GPU address ranges that exist: committed and reserved buffers, and heaps once a buffer
     // placed in one has given its address. Read on every checked bind; a removal bumps the
@@ -290,6 +305,28 @@ struct Memory {
     std::atomic<std::uint64_t> generation{};
 };
 Memory& gpu_memory() { static auto* value = new Memory; return *value; }
+
+#if defined(DINGOSDK_DEV_TOOLS)
+// Copy a fixed-size summary without waiting on the render thread. Never log under its lock.
+void report_large_heaps() noexcept {
+    try {
+        auto& m = gpu_memory();
+        std::unique_lock lock(m.mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
+        const auto snapshot = m.large.take();
+        lock.unlock();
+        for (const auto& h : snapshot.slots) {
+            if (!h.dirty) continue;
+            logging::log(logging::Level::info, logging::Channel::graphics,
+                "Mesh trace heap id={} load_at_creation={} created_ms={} released_ms={} bytes={} "
+                "placed_buffers={} cumulative_buffer_bytes={} placed_textures={}",
+                h.id, h.level, h.created, h.released, h.bytes, h.buffers, h.writes, h.textures);
+        }
+        if (snapshot.lost)
+            logging::log(logging::Level::warning, logging::Channel::graphics, "Mesh trace heap records missed={}", snapshot.lost);
+    } catch (...) {}
+}
+#endif
 
 // (Callers hold Memory::mutex: it is taken before ranges_mutex.)
 void add_range(Allocation& a) {
@@ -326,6 +363,9 @@ void note_release(IUnknown* object) noexcept {
         std::lock_guard lock(m.mutex);
         const auto found = m.live.find(object);
         if (found == m.live.end()) return;
+#if defined(DINGOSDK_DEV_TOOLS)
+        if (found->second.heap_id) m.large.release(found->second.heap_id, GetTickCount64());
+#endif
         remove_range(found->second);
         auto& slot = m.freed[m.freed_count++ % freed_kept];
         slot = found->second;
@@ -365,6 +405,9 @@ void note_heap(void** out, const D3D12_HEAP_DESC* desc) noexcept {
         watch_release(object);
         auto& m = gpu_memory();
         std::lock_guard lock(m.mutex);
+#if defined(DINGOSDK_DEV_TOOLS)
+        made.heap_id = m.large.create(made.bytes, GetTickCount64(), mesh_trace::current());
+#endif
         m.live[object] = made;
         ++m.made_count;
     } catch (...) {}
@@ -392,6 +435,9 @@ void note_resource(void** out, void* heap, std::uint64_t offset) noexcept {
         std::lock_guard lock(m.mutex);
         // (A buffer placed in a heap gives the heap's GPU address, and the heap's gives a texture's.)
         if (const auto found = heap ? m.live.find(heap) : m.live.end(); found != m.live.end()) {
+#if defined(DINGOSDK_DEV_TOOLS)
+            m.large.placed(found->second.heap_id, made.bytes, desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER);
+#endif
             if (made.gpu && !found->second.gpu) {
                 found->second.gpu = made.gpu - offset;
                 add_range(found->second);

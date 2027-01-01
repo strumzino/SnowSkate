@@ -684,6 +684,12 @@ void watch_models(Session &s, Peer &p, float distance, std::uint64_t now) {
     }
     const auto says = p.models.step(*models, now);
     if (says == Says::nothing || (says == Says::settled && !logging::enabled(logging::Level::debug))) return;
+#if defined(DINGOSDK_DEV_TOOLS)
+    if (says == Says::waiting || says == Says::loaded)
+        logging::log(logging::Level::info, logging::Channel::runtime,
+                     "Mesh trace remote slot={} loaded={} owned={} null={} foreign={} dressing={}",
+                     peer_slot, models->loaded, models->parts, models->empty_entries, models->other_owners, models->dressing);
+#endif
     if (auto named = remote_models(s.base, true)) models = std::move(named);
     logging::log(says == Says::waiting  ? logging::Level::warning
                  : says == Says::loaded ? logging::Level::info
@@ -1621,6 +1627,9 @@ void tick(std::uintptr_t base, std::uintptr_t client, bool ready, std::string_vi
         else
             local.detail = s.awaiting_map ? "Waiting for the host's map and local skater." : "Load a map to skate.";
         const auto captured_at = capture_pose ? now_us() : 0;
+#if defined(DINGOSDK_DEV_TOOLS)
+        trace_local_models(base, local);
+#endif
         if (local.ready) note_local_skater(local.pose.root);
         if (capture_pose && local.ready) {
             s.last_skater_bones = local.pose.skater.size();

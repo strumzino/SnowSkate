@@ -312,6 +312,39 @@ template <class Read> struct CosmeticMemory {
         }
     }
 };
+// Both skaters and boards use the same appearance items. Count only the component's own.
+template <class Memory>
+void read_appearance_items(const Memory& m, std::uintptr_t appearance, bool names, SkaterModels& out) {
+    namespace layout = addr::native_cosmetics;
+    const auto begin = m.ptr(appearance, layout::appearance_items), end = m.ptr(appearance, layout::appearance_items + 8),
+               capacity = m.ptr(appearance, layout::appearance_items + 16);
+    m.check(begin <= end && end <= capacity && (end - begin) % 8 == 0 && (capacity - begin) % 8 == 0 &&
+                (capacity - begin) / 8 <= layout::appearance_items_most && (begin || !capacity),
+            "Skater part array exceeds bounds.");
+    for (auto entry = begin; entry < end; entry += 8) {
+        const auto item = m.ptr(entry);
+        if (!item) {
+#if defined(DINGOSDK_DEV_TOOLS)
+            ++out.empty_entries;
+#endif
+            continue;
+        }
+        if (m.ptr(item, layout::item_owner) != appearance + layout::appearance_item_owner) {
+#if defined(DINGOSDK_DEV_TOOLS)
+            ++out.other_owners;
+#endif
+            continue;
+        }
+        ++out.parts;
+        if (!(m.template get<std::uint32_t>(item, layout::item_state) & layout::item_loaded)) continue;
+        ++out.loaded;
+        if (!names) continue;
+        auto name = m.text(m.ptr(item, layout::item_name));
+        name.erase(0, name.rfind('/') + 1);
+        out.names += (out.names.empty() ? "" : ", ") + name;
+    }
+}
+
 // The models of a skater's parts, as the game holds them now (skater_models.h).
 template <class Read>
 SkaterModels read_skater_models(Read &&read, std::uintptr_t base, std::uintptr_t entity, bool names) {
@@ -323,22 +356,7 @@ SkaterModels read_skater_models(Read &&read, std::uintptr_t base, std::uintptr_t
     out.dressing = m.template get<std::uint8_t>(component, layout::outfit_changed) ||
                    m.template get<std::uint8_t>(component, layout::look_changed);
     const auto appearance = read_native_component(read, entity, base + addr::engine::skater_appearance_vtable);
-    const auto begin = m.ptr(appearance, layout::appearance_items), end = m.ptr(appearance, layout::appearance_items + 8),
-               capacity = m.ptr(appearance, layout::appearance_items + 16);
-    m.check(begin <= end && end <= capacity && (end - begin) % 8 == 0 && (capacity - begin) % 8 == 0 &&
-                (capacity - begin) / 8 <= layout::appearance_items_most && (begin || !capacity),
-            "Skater part array exceeds bounds.");
-    for (auto entry = begin; entry < end; entry += 8) {
-        const auto item = m.ptr(entry);
-        if (!item || m.ptr(item, layout::item_owner) != appearance + layout::appearance_item_owner) continue;
-        ++out.parts;
-        if (!(m.template get<std::uint32_t>(item, layout::item_state) & layout::item_loaded)) continue;
-        ++out.loaded;
-        if (!names) continue;
-        auto name = m.text(m.ptr(item, layout::item_name));
-        name.erase(0, name.rfind('/') + 1);
-        out.names += (out.names.empty() ? "" : ", ") + name;
-    }
+    read_appearance_items(m, appearance, names, out);
     return out;
 }
 } // namespace dingosdk::multiplayer

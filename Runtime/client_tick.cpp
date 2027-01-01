@@ -7,6 +7,10 @@
 #include "runtime_internal.h"
 #include "mesh_detail.h"
 #include "mesh_pool_policy.h"
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "mesh_pool_trace.h"
+#include "Extension/World/mesh_trace.h"
+#endif
 #include "Engine/Game/Build/20260929/mesh_pool.h"
 #include "Extension/Customization/developer_hoodie.h"
 #include "Extension/Customization/developer_board.h"
@@ -455,6 +459,9 @@ mesh_pool::policy::PoolSize mesh_pool_size;
 std::uint32_t mesh_pool_made_kb = mesh_pool::stock_kb;
 // The load asked for last, as far as its pool goes.
 struct MeshPoolLoad {
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::Handoff trace;
+#endif
     mesh_pool::policy::Stage stage{};
     bool automatic{};              // of no size that was chosen: measured again while the last map goes
     mesh_pool::policy::BudgetRetry retry{};
@@ -589,6 +596,9 @@ mesh_pool::policy::Memory mesh_pool_memory(const mesh_pool::Card& card, const me
 void mesh_pool_for_load(bool custom, std::string_view level) {
     namespace policy = mesh_pool::policy;
     mesh_pool_load = {};
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::load.fetch_add(1, std::memory_order_relaxed);
+#endif
     const auto& card = mesh_pool_card();
     std::uint32_t kb = mesh_pool::override_kb();
     std::string how = "RESKATE_MESH_POOL_MB";
@@ -613,6 +623,9 @@ void mesh_pool_for_load(bool custom, std::string_view level) {
             mesh_pool_load.automatic = true;
             mesh_pool_load.retry.missing = !budget;
             kb = mesh_pool_load.sizing.first(now, mesh_pool::size_kb(card.memory));
+#if defined(DINGOSDK_DEV_TOOLS)
+            mesh_pool_load.trace.see({GetTickCount64(), 0, now, kb, mesh_pool_load.sizing.pressed});
+#endif
             if (budget) {
                 const auto whose_memory = now.integrated
                     ? std::format("integrated graphics with {} MB of RAM and page file left, ", now.left >> 20) : std::string();
@@ -634,7 +647,7 @@ void mesh_pool_for_load(bool custom, std::string_view level) {
 // Check that even the map's own part still fits, for as long as the game has not made the new pool: at every update up to the
 // last one in Waiting for server. Late in Starting server the game gives up the heap, but the GPU can still hold it
 // (Engine/Game/Build/20260929/mesh_pool.h). Keep checking what fits then (mesh_pool_policy.h, Sizing).
-void mesh_pool_measure(mesh_pool::policy::Step action, std::uint64_t now_ms) {
+void mesh_pool_measure(mesh_pool::policy::Step action, std::uint64_t now_ms, [[maybe_unused]] unsigned state) {
     auto& load = mesh_pool_load;
     const auto pool = mesh_pool::in_use();
     const auto& card = mesh_pool_card();
@@ -645,6 +658,9 @@ void mesh_pool_measure(mesh_pool::policy::Step action, std::uint64_t now_ms) {
     }
     const auto now = mesh_pool_memory(card, budget.value_or(mesh_pool::Budget{}), pool);
     const auto kb = load.sizing.next(mesh_pool_size.wanted_kb, now, action);
+#if defined(DINGOSDK_DEV_TOOLS)
+    load.trace.see({GetTickCount64(), state, now, kb, load.sizing.pressed});
+#endif
     load.looked = true;
     load.last_seen = pool.has_value();
     load.budget = now.allowed();
@@ -705,6 +721,34 @@ void mesh_pool_final() {
     load.settled_kb = 0;
     if (mesh_pool_size.set_kb) mesh_pool_made_kb = mesh_pool_size.set_kb;
 }
+#if defined(DINGOSDK_DEV_TOOLS)
+// Defer logging until the game has made the decision. No extra driver requests during teardown.
+void report_handoff(const std::optional<mesh_pool::Pool>& pool) noexcept {
+    const auto& handoff = mesh_pool_load.trace;
+    const auto id = mesh_trace::current();
+    const auto point = [id](const char* when, const mesh_trace::Decision& d) {
+        if (!d.tick) return;
+        const auto& m = d.memory;
+        logging::log(logging::Level::info, logging::Channel::runtime,
+            "Mesh trace size load={} ms={} phase={} state={} budget_bytes={} usage_bytes={} balance_bytes={} "
+            "commit_bytes={} previous_kib={} pressed={} choice_kib={}",
+            id, d.tick, when, d.state, m.allowed(), m.usage, d.balance(), m.left,
+            m.pool_seen ? static_cast<std::int64_t>(m.pool_kb) : -1, d.pressed, d.kb);
+    };
+    point("request", handoff.first);
+    point("best_live", handoff.best_live);
+    point("first_unreadable", handoff.first_unknown);
+    point("first_empty", handoff.first_empty);
+    point("best_empty", handoff.best_empty);
+    point("last", handoff.last);
+    logging::log(logging::Level::info, logging::Channel::runtime,
+        "Mesh trace result load={} ms={} auto={} samples={} waiting_server_samples={} measured_bytes={} "
+        "requested_kib={} actual_kib={} whole_kib={} coarse_wanted={}",
+        id, GetTickCount64(), mesh_pool_load.automatic, handoff.samples, handoff.in_six, mesh_pool_load.sizing.mesh_bytes,
+        mesh_pool_size.wanted_kb, pool ? pool->size_kb : 0, pool ? pool->whole_kb : 0, lod_scale::wanted.coarser);
+}
+#endif
+
 // The pool the game made for this load: what the next one gives back, whether the map's meshes have room in it, and for the
 // log whether the size set was in time.
 void mesh_pool_look(unsigned state) {
@@ -737,6 +781,9 @@ void mesh_pool_look(unsigned state) {
                                                       mesh_pool_card().limited),
                      found == Found::made ? "its meshes need more than the pool the game made"
                                           : "the size of the pool for its meshes is unknown");
+#if defined(DINGOSDK_DEV_TOOLS)
+    report_handoff(pool);
+#endif
 }
 // Every tick: the graphics quality script sets the game's own value again whenever settings are
 // applied, so the wanted one is put back. `state` is the client state (client_state.h).
@@ -746,7 +793,7 @@ void apply_mesh_streaming_pool(DWORD state) {
     using mesh_pool::policy::Step;
     const auto now = GetTickCount64();
     const auto action = mesh_pool::policy::step(mesh_pool_load.stage, state);
-    if (mesh_pool_load.automatic && mesh_pool::policy::measures(action, state)) mesh_pool_measure(action, now);
+    if (mesh_pool_load.automatic && mesh_pool::policy::measures(action, state)) mesh_pool_measure(action, now, state);
     if (action == Step::settle) mesh_pool_settled();
     if (mesh_pool_load.stage == mesh_pool::policy::Stage::making && state > mesh_pool::policy::waiting_for_server) mesh_pool_final();
     if (action == Step::look) mesh_pool_look(state);

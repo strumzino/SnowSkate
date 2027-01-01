@@ -1,4 +1,7 @@
 #include "native_render_resource_pool.h"
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "Extension/World/mesh_trace.h"
+#endif
 
 #include "Engine/Core/Hooks/hooks.h"
 #include "Engine/Core/Hooks/patches.h"
@@ -471,12 +474,18 @@ void __fastcall prio_schedule_hook(std::byte* p1, void* p2, std::byte* p3) {
     }
     SetLastError(incoming_error);
     original(p1, p2, p3);
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::schedules.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 void run_prio_worker(std::byte* p1, std::byte* p2, int worker_idx,
     std::ptrdiff_t limit_off, std::ptrdiff_t cursor_off, std::ptrdiff_t done_off,
     std::uintptr_t body_rva, PrioWorker fallback) {
     if (!is_enlarged_prio_scratch(p2)) {
+#if defined(DINGOSDK_DEV_TOOLS)
+        mesh_trace::fallback_workers.fetch_add(1, std::memory_order_relaxed);
+#endif
         fallback(p1, p2, worker_idx);
         return;
     }
@@ -498,6 +507,9 @@ void run_prio_worker(std::byte* p1, std::byte* p2, int worker_idx,
     const auto body = reinterpret_cast<PrioWorkerBody>(installed_base + body_rva);
     auto* const cursor = reinterpret_cast<volatile LONG*>(p2 + cursor_off);
     auto* const done = reinterpret_cast<volatile LONG*>(p2 + done_off);
+#if defined(DINGOSDK_DEV_TOOLS)
+    std::uint64_t worked{};
+#endif
     for (;;) {
         const auto begin = static_cast<std::uint32_t>(InterlockedExchangeAdd(cursor, step));
         if (begin >= limit) break;
@@ -506,7 +518,13 @@ void run_prio_worker(std::byte* p1, std::byte* p2, int worker_idx,
         const auto end = end64 > limit ? limit : static_cast<std::uint32_t>(end64);
         body(p1, begin, end, dst_mesh, dst_grp);
         InterlockedExchangeAdd(done, static_cast<LONG>(end - begin));
+#if defined(DINGOSDK_DEV_TOOLS)
+        worked += end - begin;
+#endif
     }
+#if defined(DINGOSDK_DEV_TOOLS)
+    if (worked) mesh_trace::priority_items.fetch_add(worked, std::memory_order_relaxed);
+#endif
 }
 
 void __fastcall prio_worker_a_hook(std::byte* p1, std::byte* p2, int worker_idx) {
@@ -563,6 +581,9 @@ void __fastcall prio_reduce_hook(std::byte* p1, std::byte* p2) {
     };
     reduce_array(0x258, prio_mesh_arrays_offset, 0x40050, 0x40054, 0x40058);
     reduce_array(0x250, prio_group_arrays_offset, 0x4005c, 0x40060, 0);
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::reductions.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 constexpr std::size_t resource_flag_stub_page_bytes = 0x1000;

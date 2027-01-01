@@ -1,6 +1,9 @@
 #include "load_wait_limit.h"
 #include "load_wait_policy.h"
 #include "load_wait_screen.h"
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "Extension/World/mesh_trace.h"
+#endif
 #include "Engine/Core/Hooks/hooks.h"
 #include "Engine/Core/Log/logging.h"
 #include "Engine/Core/Platform/memory.h"
@@ -299,6 +302,40 @@ struct LiveGame {
     }
 };
 
+#if defined(DINGOSDK_DEV_TOOLS)
+// Sample even while the picture is up and no wait is asking for quality. A missing or
+// changing copy must never look like a disabled streamer. The counter also runs across maps.
+void trace_provider(bool waiting, std::uint64_t now) noexcept {
+    static mesh_trace::Cadence cadence;
+    const auto id = mesh_trace::current();
+    if (!cadence.due(id, waiting, now)) return;
+    mesh_trace::Provider state;
+    const bool valid = mesh_trace::sample(state, [](mesh_trace::Provider& p) {
+        return memory::peek(image + lw::mesh_streaming, p.manager) && p.manager &&
+               memory::peek(p.manager + lw::mesh_counter, p.update);
+    }, [](mesh_trace::Provider& p) {
+        const auto copy = p.manager + lw::mesh_copies + (p.update & 1) * lw::mesh_copy_size;
+        return memory::peek(copy + lw::mesh_enabled, p.enabled) &&
+               memory::peek(copy + lw::mesh_forced_done, p.forced) &&
+               memory::peek(copy + lw::mesh_all_done, p.done) && memory::peek(copy + lw::mesh_share, p.share);
+    });
+    static Address last{};
+    static unsigned generation{};
+    if (valid && state.manager != last) {
+        ++generation;
+        last = state.manager;
+    }
+    // Cumulative priority work in the existing renderer hooks, sampled independently.
+    logging::log(logging::Level::info, logging::Channel::level,
+        "Mesh trace provider load={} ms={} waiting={} valid={} manager={} update={} enabled={} forced={} all={} "
+        "share={:.5f} schedules={} processed={} reductions={} fallback_workers={}",
+        id, now, waiting, valid, generation, state.update, valid ? int(state.enabled) : -1, valid ? int(state.forced) : -1,
+        valid ? int(state.done) : -1, valid ? state.share : not_known,
+        mesh_trace::schedules.load(std::memory_order_relaxed), mesh_trace::priority_items.load(std::memory_order_relaxed),
+        mesh_trace::reductions.load(std::memory_order_relaxed), mesh_trace::fallback_workers.load(std::memory_order_relaxed));
+}
+#endif
+
 void update(Address manager, float seconds) {
     original(manager, seconds);
     if (!manager) return;
@@ -308,6 +345,9 @@ void update(Address manager, float seconds) {
     }
     LiveGame game{manager};
     watch.update(game);
+#if defined(DINGOSDK_DEV_TOOLS)
+    trace_provider(held_at.load(std::memory_order_relaxed) != 0, game.tick());
+#endif
 }
 
 template <class Bytes> bool same(Address base, Address rva, const Bytes& expected) noexcept {
