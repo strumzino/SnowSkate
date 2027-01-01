@@ -2830,10 +2830,11 @@ void travel_checks() {
         test.current[0] = test.city;
         test.run(60);
         const auto deadline = guest.map_fetch_deadline;
-        check(deadline && guest.travelling && guest.fetching_since && find_peer(guest, guest.host_id)->handshaken,
+        const auto *peer = find_peer(guest, guest.host_id);
+        check(deadline && guest.travelling && guest.fetching_since && peer && peer->handshaken,
               "The joined guest did not start fetching the new map");
-        // Advance in short steps: both ends keep exchanging their readiness messages.
-        for (unsigned step = 0; step < 95; ++step) {
+        // Keep exchanging readiness messages for longer than the six-minute load limit.
+        for (unsigned seconds = 0; seconds < 380; seconds += 4) {
             test.sim.now += 4 * map_fetch_policy::second_us;
             test.run(1);
         }
