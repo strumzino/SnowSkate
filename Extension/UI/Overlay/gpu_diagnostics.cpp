@@ -1,7 +1,7 @@
 #include "Engine/Core/Log/logging.h"
 #include "gpu_diagnostics.h"
 #if defined(DINGOSDK_DEV_TOOLS)
-#include "Extension/World/mesh_trace.h"
+#include "Extension/World/crowd_trace.h"
 #endif
 #include "Engine/Core/Hooks/hooks.h"
 #include "Engine/Core/Debug/crash_report.h"
@@ -191,6 +191,14 @@ void watch_video_memory(LUID adapter_luid) {
     for (;;) {
 #if defined(DINGOSDK_DEV_TOOLS)
         report_large_heaps();
+        static thread_local unsigned last_level{};
+        static thread_local unsigned polls{};
+        const auto level = mesh_trace::current();
+        if (level != last_level) {
+            last_level = level;
+            polls = 0;
+        }
+        if (level && (++polls <= 30 || polls % 10 == 0)) mesh_trace::checkpoint("sample");
 #endif
         DXGI_QUERY_VIDEO_MEMORY_INFO local{}, shared{};
         if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) &&
@@ -285,6 +293,7 @@ struct Allocation {
     ULONGLONG freed_at{};
 #if defined(DINGOSDK_DEV_TOOLS)
     std::uint64_t heap_id{};
+    mesh_trace::Stamp stamp{};
 #endif
 };
 constexpr std::size_t freed_kept = 32768;
@@ -295,6 +304,7 @@ struct Memory {
     std::uint64_t freed_count{}, made_count{};
 #if defined(DINGOSDK_DEV_TOOLS)
     mesh_trace::Heaps large;
+    mesh_trace::Ledger ledger;
 #endif
     ID3D12Device* device{};
     // The GPU address ranges that exist: committed and reserved buffers, and heaps once a buffer
@@ -307,6 +317,68 @@ struct Memory {
 Memory& gpu_memory() { static auto* value = new Memory; return *value; }
 
 #if defined(DINGOSDK_DEV_TOOLS)
+// Compare all observed allocations to those made on this map and the last one.
+// The time of creation cannot identify the actor or park that requested them.
+void report_crowd(const char* event) noexcept {
+    try {
+        const auto id = mesh_trace::current();
+        const auto now = GetTickCount64();
+        auto& m = gpu_memory();
+        mesh_trace::Ledger counts;
+        bool measured{};
+        {
+            std::unique_lock lock(m.mutex, std::try_to_lock);
+            if (lock.owns_lock()) {
+                counts = m.ledger;
+                measured = true;
+            }
+        }
+        const auto& s = mesh_trace::skaters;
+        const auto& b = mesh_trace::boards;
+        logging::log(logging::Level::info, logging::Channel::graphics,
+            "Crowd trace actors load={} ms={} event={} gpu_sample={} cumulative "
+            "skater_watched={} returned={} guard_skipped={} damaged={} exception={} game_destroy={} "
+            "board_watched={} returned={} guard_skipped={} damaged={} exception={} game_destroy={}",
+            id, now, event, measured, s.watched.load(), s.returned.load(), s.skipped.load(), s.damaged.load(),
+            s.failed.load(), s.native.load(), b.watched.load(), b.returned.load(), b.skipped.load(), b.damaged.load(),
+            b.failed.load(), b.native.load());
+        if (!measured) return;
+        const auto& all = counts.total;
+        logging::log(logging::Level::info, logging::Channel::graphics,
+            "Crowd trace live load={} ms={} event={} default_heap_bytes={} committed_texture_bytes={} "
+            "committed_buffer_bytes={} other_bytes={} placed_textures={} placed_buffers={} reserved={} unknown_size={} reused={}",
+            id, now, event, all.heaps, all.textures, all.buffers, all.other, all.placed_textures, all.placed_buffers,
+            all.reserved, all.unknown, counts.reused);
+        const auto period = [&](unsigned created) {
+            const auto group = counts.at(created);
+            const auto& live = group.live;
+            const auto& crowd = group.crowd;
+            logging::log(logging::Level::info, logging::Channel::graphics,
+                "Crowd trace survivors load={} ms={} event={} created_load={} default_bytes={} placed_textures={} "
+                "during_crowd_heap_bytes={} during_crowd_texture_bytes={} during_crowd_buffer_bytes={} "
+                "during_crowd_placed_textures={} during_crowd_placed_buffers={}",
+                id, now, event, created, live.device(), live.placed_textures, crowd.heaps, crowd.textures, crowd.buffers,
+                crowd.placed_textures, crowd.placed_buffers);
+        };
+        period(id);
+        if (id) period(id - 1);
+    } catch (...) {}
+}
+
+// Called with the memory watch locked. A missed final Release or address reuse
+// should be visible, not counted as two live objects with the same identity.
+void track(Memory& m, Allocation& made, mesh_trace::Kind kind) {
+    if (const auto old = m.live.find(made.object); old != m.live.end()) {
+        ++m.ledger.reused;
+        m.ledger.change(old->second.stamp, old->second.bytes, false);
+        if (old->second.heap_id) m.large.release(old->second.heap_id, GetTickCount64());
+    }
+    const auto id = mesh_trace::current();
+    made.stamp = {id, id && mesh_trace::crowd_level.load(std::memory_order_relaxed) == id, kind};
+    m.live[made.object] = made;
+    m.ledger.change(made.stamp, made.bytes, true);
+}
+
 // Copy a fixed-size summary without waiting on the render thread. Never log under its lock.
 void report_large_heaps() noexcept {
     try {
@@ -371,6 +443,9 @@ void note_release(IUnknown* object) noexcept {
         slot = found->second;
         slot.freed = frames;
         slot.freed_at = GetTickCount64();
+#if defined(DINGOSDK_DEV_TOOLS)
+        m.ledger.change(found->second.stamp, found->second.bytes, false);
+#endif
         m.live.erase(found);
     } catch (...) {}
 }
@@ -407,12 +482,15 @@ void note_heap(void** out, const D3D12_HEAP_DESC* desc) noexcept {
         std::lock_guard lock(m.mutex);
 #if defined(DINGOSDK_DEV_TOOLS)
         made.heap_id = m.large.create(made.bytes, GetTickCount64(), mesh_trace::current());
-#endif
+        track(m, made, desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT ? mesh_trace::Kind::heap : mesh_trace::Kind::other);
+#else
         m.live[object] = made;
+#endif
         ++m.made_count;
     } catch (...) {}
 }
-void note_resource(void** out, void* heap, std::uint64_t offset) noexcept {
+void note_resource(void** out, void* heap, std::uint64_t offset,
+                   [[maybe_unused]] const D3D12_HEAP_PROPERTIES* committed = nullptr) noexcept {
     if (!out || !*out) return;
     try {
         auto* const object = static_cast<IUnknown*>(*out);
@@ -446,7 +524,17 @@ void note_resource(void** out, void* heap, std::uint64_t offset) noexcept {
             }
         }
         if (!heap) add_range(made);
+#if defined(DINGOSDK_DEV_TOOLS)
+        using K = mesh_trace::Kind;
+        const bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+        const auto kind = heap ? (buffer ? K::placed_buffer : K::placed_texture)
+                        : !committed ? K::reserved
+                        : committed->Type != D3D12_HEAP_TYPE_DEFAULT ? K::other
+                        : buffer ? K::buffer : K::texture;
+        track(m, made, kind);
+#else
         m.live[object] = made;
+#endif
         ++m.made_count;
     } catch (...) {}
 }
@@ -512,7 +600,7 @@ HRESULT STDMETHODCALLTYPE hooked_committed(ID3D12Device* device, const D3D12_HEA
     const auto started = creation_clock();
     const auto result = original_committed.load()(device, properties, flags, desc, state, clear, riid, out);
     note_slow_creation(started, properties, flags, desc, _ReturnAddress());
-    if (SUCCEEDED(result)) note_resource(out, nullptr, 0);
+    if (SUCCEEDED(result)) note_resource(out, nullptr, 0, properties);
     return result;
 }
 HRESULT STDMETHODCALLTYPE hooked_heap(ID3D12Device* device, const D3D12_HEAP_DESC* desc, REFIID riid, void** out) {
@@ -532,7 +620,7 @@ HRESULT STDMETHODCALLTYPE hooked_committed1(ID3D12Device* device, const D3D12_HE
     const auto started = creation_clock();
     const auto result = original_committed1.load()(device, properties, flags, desc, state, clear, session, riid, out);
     note_slow_creation(started, properties, flags, desc, _ReturnAddress());
-    if (SUCCEEDED(result)) note_resource(out, nullptr, 0);
+    if (SUCCEEDED(result)) note_resource(out, nullptr, 0, properties);
     return result;
 }
 HRESULT STDMETHODCALLTYPE hooked_heap1(ID3D12Device* device, const D3D12_HEAP_DESC* desc, ID3D12ProtectedResourceSession* session,
@@ -547,7 +635,7 @@ HRESULT STDMETHODCALLTYPE hooked_committed2(ID3D12Device* device, const D3D12_HE
     const auto started = creation_clock();
     const auto result = original_committed2.load()(device, properties, flags, desc, state, clear, session, riid, out);
     note_slow_creation(started, properties, flags, desc, _ReturnAddress());
-    if (SUCCEEDED(result)) note_resource(out, nullptr, 0);
+    if (SUCCEEDED(result)) note_resource(out, nullptr, 0, properties);
     return result;
 }
 HRESULT STDMETHODCALLTYPE hooked_placed1(ID3D12Device* device, ID3D12Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC1* desc,
@@ -562,7 +650,7 @@ HRESULT STDMETHODCALLTYPE hooked_committed3(ID3D12Device* device, const D3D12_HE
     const auto started = creation_clock();
     const auto result = original_committed3.load()(device, properties, flags, desc, layout, clear, session, formats, castable, riid, out);
     note_slow_creation(started, properties, flags, desc, _ReturnAddress());
-    if (SUCCEEDED(result)) note_resource(out, nullptr, 0);
+    if (SUCCEEDED(result)) note_resource(out, nullptr, 0, properties);
     return result;
 }
 HRESULT STDMETHODCALLTYPE hooked_placed2(ID3D12Device* device, ID3D12Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC1* desc,
@@ -617,6 +705,9 @@ void watch_device_memory(IUnknown* made) noexcept {
     static std::atomic<bool> watching{};
     ComPtr<ID3D12Device> device;
     if (!made || FAILED(made->QueryInterface(IID_PPV_ARGS(&device))) || watching.exchange(true)) return;
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::report.store(&report_crowd, std::memory_order_release);
+#endif
     gpu_memory().device = device.Get();  // (the game keeps its device for the life of the process)
     bool on = hook_slot(device.Get(), 27, reinterpret_cast<void*>(&hooked_committed), original_committed);
     on &= hook_slot(device.Get(), 28, reinterpret_cast<void*>(&hooked_heap), original_heap);

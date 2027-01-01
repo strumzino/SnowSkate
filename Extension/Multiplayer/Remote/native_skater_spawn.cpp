@@ -1,3 +1,6 @@
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "Extension/World/crowd_trace.h"
+#endif
 #include "native_skater_internal.h"
 #include "native_pose_layout.h"
 #include "native_creation_list.h"
@@ -244,6 +247,9 @@ void spawn(std::uintptr_t base, const NativeFrame &local) {
         logging::Level::info, logging::Channel::runtime,
         "Multiplayer: creating a remote skater; local entity={:#x}, parent={:#x}, captured bones={}, slot={}.",
         local.entity, source.parent, local.pose.skater.size(), peer_slot);
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::first_remote();
+#endif
     const auto created = create_actor(base, source.parent, source.blueprint, local.pose.root);
     require(created && created != local.entity, "Engine did not create an independent remote skater.");
     puppet_cost::forget_skater();
@@ -259,6 +265,9 @@ void spawn(std::uintptr_t base, const NativeFrame &local) {
     r.apply_us = 0;
     r.next_native_animation = r.next_safety_audit = r.next_entity_audit = r.next_status = 0;
     watch(watched().entity, r.entity);
+#if defined(DINGOSDK_DEV_TOOLS)
+    ++mesh_trace::skaters.watched;
+#endif
     r.generation.fetch_add(1, std::memory_order_acq_rel);
     require(ptr(r.entity) == base + addr::engine::skater_entity_vtable && ptr(r.entity, 0x20) == local.context &&
                 !ptr(r.entity, 0xf8),
@@ -299,6 +308,9 @@ void remove_board(std::uintptr_t base) {
     r.board_ready.store(false, std::memory_order_release);
     watch(watched().board_holder, 0);
     const auto entity = watched().board[peer_slot].exchange(0, std::memory_order_acq_rel);
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::Removal removal{mesh_trace::boards, entity != 0};
+#endif
     mods::board_wears(entity, {}); // (Another board can be made in the same place.)
     puppet_cost::forget_board();
     std::uintptr_t parent{};
@@ -320,8 +332,19 @@ void remove_board(std::uintptr_t base) {
         if (std::string damage; destroy_reaches_code(base, entity, parent, damage)) {
             const RemoteStep call("board original_destroy");
             shared().original_destroy(entity, parent);
-        } else
+#if defined(DINGOSDK_DEV_TOOLS)
+            removal.result = mesh_trace::Removal::Result::returned;
+#endif
+        } else {
+#if defined(DINGOSDK_DEV_TOOLS)
+            removal.result = mesh_trace::Removal::Result::damaged;
+#endif
             note_damaged_destroy("board", entity, damage);
+        }
+    } else {
+#if defined(DINGOSDK_DEV_TOOLS)
+        removal.result = mesh_trace::Removal::Result::skipped;
+#endif
     }
 }
 std::string show_board(std::uintptr_t base, const NativeFrame &local, const Pose &pose) {
@@ -350,6 +373,9 @@ std::string show_board(std::uintptr_t base, const NativeFrame &local, const Pose
                     "Engine did not create an independent skateboard.");
             r.board_entity = entity;
             watch(watched().board, entity);
+#if defined(DINGOSDK_DEV_TOOLS)
+            ++mesh_trace::boards.watched;
+#endif
             require(ptr(entity) == base + addr::engine::board_entity_vtable && ptr(entity, 0x20) == local.context,
                     "Remote skateboard entity differs.");
             r.board_parent = ptr(entity, 0x40);
@@ -507,6 +533,9 @@ void remove_remote(std::uintptr_t base, const char *reason) noexcept {
     }
     watch(watched().component, 0);
     const auto entity = watched().entity[peer_slot].exchange(0, std::memory_order_acq_rel);
+#if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::Removal removal{mesh_trace::skaters, entity != 0};
+#endif
     r.generation.fetch_add(1, std::memory_order_acq_rel);
     puppet_cost::forget_skater();
     std::uintptr_t context{}, parent{};
@@ -535,8 +564,19 @@ void remove_remote(std::uintptr_t base, const char *reason) noexcept {
             if (std::string damage; destroy_reaches_code(base, entity, ptr(entity, 0x40), damage)) {
                 const RemoteStep call("skater original_destroy");
                 shared().original_destroy(entity, ptr(entity, 0x40));
-            } else
+#if defined(DINGOSDK_DEV_TOOLS)
+                removal.result = mesh_trace::Removal::Result::returned;
+#endif
+            } else {
+#if defined(DINGOSDK_DEV_TOOLS)
+                removal.result = mesh_trace::Removal::Result::damaged;
+#endif
                 note_damaged_destroy("skater", entity, damage);
+            }
+        } else {
+#if defined(DINGOSDK_DEV_TOOLS)
+            removal.result = mesh_trace::Removal::Result::skipped;
+#endif
         }
     } catch (...) { /* Level teardown may have already invalidated the entity. */
     }

@@ -1,3 +1,6 @@
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "Extension/World/crowd_trace.h"
+#endif
 #include "session_internal.h"
 #include "skater_copy.h"
 #include "Extension/Multiplayer/Remote/native_cosmetics.h"
@@ -85,6 +88,9 @@ void reset_peer(Session &s, std::size_t slot) {
     s.peers[slot] = {};
 }
 void stop(Session &s, std::string reason) {
+#if defined(DINGOSDK_DEV_TOOLS)
+    const bool had_crowd = mesh_trace::leaving();
+#endif
     s.local_typing_until = 0;
     s.next_presence = s.presence_for = 0;
     // A join that ends before the host's map was ready never got in.
@@ -164,6 +170,9 @@ void stop(Session &s, std::string reason) {
     s.object_owners_valid = false;
     reset_audio();
     reset_effects();
+#if defined(DINGOSDK_DEV_TOOLS)
+    if (had_crowd) mesh_trace::checkpoint("after_reset");
+#endif
     s.public_host = s.started_map = s.roster_dirty = false;
     s.awaiting_map = s.join_map_authorized = s.map_load_submitted = false;
     s.join_started = s.last_map_request = s.last_map_load_check = 0;
@@ -223,6 +232,9 @@ void stop(Session &s, std::string reason) {
 // Release world-owned objects and buffered state, keeping Steam connections,
 // admission, password challenges and stable member slots intact.
 void clear_world(Session &s, std::uint64_t now) {
+#if defined(DINGOSDK_DEV_TOOLS)
+    const bool had_crowd = mesh_trace::leaving();
+#endif
     s.voice.reset();
     // The server starts its pose streams and message numbers over with the world.
     s.pose_streams.clear();
@@ -253,6 +265,9 @@ void clear_world(Session &s, std::uint64_t now) {
     }
     reset_audio();
     reset_effects();
+#if defined(DINGOSDK_DEV_TOOLS)
+    if (had_crowd) mesh_trace::checkpoint("after_reset");
+#endif
     s.started_map = false;
     s.context = s.parent = 0;
     s.sent_appearance.reset();

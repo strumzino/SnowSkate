@@ -9,7 +9,7 @@
 #include "mesh_pool_policy.h"
 #if defined(DINGOSDK_DEV_TOOLS)
 #include "mesh_pool_trace.h"
-#include "Extension/World/mesh_trace.h"
+#include "Extension/World/crowd_trace.h"
 #endif
 #include "Engine/Game/Build/20260929/mesh_pool.h"
 #include "Extension/Customization/developer_hoodie.h"
@@ -597,7 +597,9 @@ void mesh_pool_for_load(bool custom, std::string_view level) {
     namespace policy = mesh_pool::policy;
     mesh_pool_load = {};
 #if defined(DINGOSDK_DEV_TOOLS)
+    mesh_trace::crowd_level.store(0, std::memory_order_relaxed);
     mesh_trace::load.fetch_add(1, std::memory_order_relaxed);
+    mesh_trace::checkpoint("map_request");
 #endif
     const auto& card = mesh_pool_card();
     std::uint32_t kb = mesh_pool::override_kb();
@@ -724,6 +726,7 @@ void mesh_pool_final() {
 #if defined(DINGOSDK_DEV_TOOLS)
 // Defer logging until the game has made the decision. No extra driver requests during teardown.
 void report_handoff(const std::optional<mesh_pool::Pool>& pool) noexcept {
+    mesh_trace::checkpoint("pool_result");
     const auto& handoff = mesh_pool_load.trace;
     const auto id = mesh_trace::current();
     const auto point = [id](const char* when, const mesh_trace::Decision& d) {

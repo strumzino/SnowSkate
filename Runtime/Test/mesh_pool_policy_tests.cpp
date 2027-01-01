@@ -3,7 +3,7 @@
 // and those of an 8 GB card's logs.
 #include "Runtime/mesh_detail.h"
 #include "Runtime/mesh_pool_trace.h"
-#include "Extension/World/mesh_trace.h"
+#include "Extension/World/crowd_trace.h"
 #include "Runtime/mesh_pool_policy.h"
 #include <algorithm>
 #include <cstdio>
@@ -1758,6 +1758,60 @@ void when_it_is_measured() {
     check(load({4, 5, 6, 7, 8, 13}) == ".ms.l.", "from the title screen");
     check(load({13, 13, 21, 13}) == "....", "a load the game did not take");
 }
+void crowd_tests() {
+    namespace t = dingosdk::mesh_trace;
+    using K = t::Kind;
+    t::Ledger totals;
+    const t::Stamp old{2, false, K::heap}, texture{2, true, K::texture}, shared{1, false, K::buffer};
+    const t::Stamp alias{2, true, K::placed_texture}, tile{2, true, K::reserved}, staged{2, true, K::other};
+    totals.change(old, 1162 * mb, true);
+    totals.change(texture, 160 * mb, true);
+    totals.change(shared, 32 * mb, true);
+    totals.change(alias, 256 * mb, true);
+    totals.change(alias, 256 * mb, true);
+    totals.change(tile, 4096 * mb, true);
+    totals.change(staged, 400 * mb, true);
+    check(totals.total.device() == (1162 + 160 + 32) * mb && totals.total.placed_textures == 2 &&
+          totals.total.other == 400 * mb && totals.total.reserved == 1, "no double-counting, uploads or virtual bytes");
+    check(totals.at(2).crowd.device() == 160 * mb, "first heap predates the first skater");
+    totals.change({3, false, K::heap}, 544 * mb, true);
+    totals.change(old, 1162 * mb, false);
+    check(totals.at(3).live.device() == 544 * mb && totals.at(2).crowd.device() == 160 * mb,
+          "the old heap went, a texture from that session survived");
+    totals.change(texture, 160 * mb, false);
+    totals.change(alias, 256 * mb, false);
+    check(!totals.at(2).crowd.device() && totals.at(2).crowd.placed_textures == 1, "late resource release");
+    totals.change({6, true, K::texture}, 128 * mb, true);
+    totals.change(alias, 256 * mb, false);
+    totals.change(tile, 4096 * mb, false);
+    totals.change(staged, 400 * mb, false);
+    check(totals.at(6).crowd.device() == 128 * mb && !totals.at(6).crowd.placed_textures &&
+          !totals.total.placed_textures && !totals.total.other && !totals.total.reserved,
+          "late releases do not debit a newer map in a reused slot");
+    totals.change({6, true, K::texture}, 0, true);
+    check(totals.total.unknown == 1, "unmeasured texture");
+    totals.change({6, true, K::texture}, 0, false);
+    check(!totals.total.unknown, "unmeasured texture released");
+    t::Removals calls;
+    using R = t::Removal;
+    for (int i = 0; i != 32; ++i) {
+        R drop{calls, true};
+        drop.result = i == 0 ? R::Result::skipped : i == 1 ? R::Result::damaged : R::Result::returned;
+    }
+    { R absent{calls, false}; }
+    { R interrupted{calls, true}; }
+    check(calls.returned == 30 && calls.skipped == 1 && calls.damaged == 1 && calls.failed == 1,
+          "a reset of 32 actors need not mean 32 destroy calls");
+    static unsigned events{};
+    t::report.store(+[](const char*) noexcept { ++events; });
+    t::load.store(2);
+    for (int i = 0; i != 32; ++i) t::first_remote();
+    check(events == 1 && t::crowd_level.load() == 2, "one crowd window");
+    check(t::leaving() && !t::leaving() && !t::crowd_level.load() && events == 2, "one reset for that window");
+    t::load.store(0);
+    t::report.store(nullptr);
+}
+
 void mesh_trace_tests() {
     namespace trace = dingosdk::mesh_trace;
     trace::Cadence timing;
@@ -1818,6 +1872,7 @@ void mesh_trace_tests() {
 
 int main() {
     try {
+        crowd_tests();
         mesh_trace_tests();
         whose_memory_it_is();
         what_a_map_gets();

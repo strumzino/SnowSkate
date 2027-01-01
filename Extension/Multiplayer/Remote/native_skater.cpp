@@ -1,3 +1,6 @@
+#if defined(DINGOSDK_DEV_TOOLS)
+#include "Extension/World/crowd_trace.h"
+#endif
 #include "native_skater_internal.h"
 #include "native_pose_layout.h"
 #include "puppet_cost.h"
@@ -307,6 +310,9 @@ void apply_animation(std::uintptr_t component, bool evaluated) {
 void observe_destruction(std::uintptr_t entity) {
     auto &r = remote();
     if (entity == watched().board[peer_slot].load(std::memory_order_acquire)) {
+#if defined(DINGOSDK_DEV_TOOLS)
+        ++mesh_trace::boards.native;
+#endif
         r.board_ready.store(false, std::memory_order_release);
         watch(watched().board_holder, 0);
         watch(watched().board, 0);
@@ -320,6 +326,9 @@ void observe_destruction(std::uintptr_t entity) {
         r.next_board_safety_audit = r.next_board_status = 0;
     }
     if (entity == watched().entity[peer_slot].load(std::memory_order_acquire)) {
+#if defined(DINGOSDK_DEV_TOOLS)
+        ++mesh_trace::skaters.native;
+#endif
         watch(watched().entity, 0);
         watch(watched().component, 0);
         r.generation.fetch_add(1, std::memory_order_acq_rel);
