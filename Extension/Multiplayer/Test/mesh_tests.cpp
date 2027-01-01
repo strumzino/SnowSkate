@@ -336,6 +336,10 @@ struct SimulatedActors {
 };
 PeerStorage<SimulatedActors> actors;
 DWORD simulated_work_ms{}; // how long showing a player takes
+#if defined(DINGOSDK_DEV_TOOLS)
+// This simulated session has no native appearance components to inspect.
+void trace_local_models(std::uintptr_t, const NativeFrame&) noexcept {}
+#endif
 std::optional<SkaterModels> remote_models(std::uintptr_t, bool names, std::string *why) noexcept {
     auto &actor = actors.current();
     if (!actor.skater) return {};
