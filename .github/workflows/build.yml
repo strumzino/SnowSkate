@@ -63,12 +63,11 @@ jobs:
           -DDINGOSDK_OBJECT_DEBUG_INFO=ON
           -DDINGOSDK_DEV_TOOLS=ON
 
-      # Only what ships to players: ReSkate.dll and the launcher. The server is built only when a
-      # change touches it (add dingosdk_server here then).
+      # The map-load deadline applies to the dedicated server too.
       - name: Build
         shell: pwsh
         run: |
-          cmake --build build/ci --parallel --target dingosdk_runtime dingosdk_launcher -- -k 0 2>&1 | Tee-Object build.log
+          cmake --build build/ci --parallel --target dingosdk_runtime dingosdk_launcher dingosdk_server -- -k 0 2>&1 | Tee-Object build.log
           $failed = $LASTEXITCODE
           if ($failed) {
             # (A run's log can only be read signed in; what went wrong is shown to everyone.)
