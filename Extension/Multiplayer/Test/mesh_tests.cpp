@@ -2587,6 +2587,37 @@ void map_checks() {
         check(pair.guest.mode == Mode::off && pair.guest.status == said && pair.guest.leave_notice == said,
               "Missing map did not end the pending join naming the map");
     }
+    for (bool downloadable : {false, true}) {
+        MapPair pair;
+        if (downloadable) {
+            map_package_lookup.store(+[](std::string_view) { return std::string("Team-Map-1.0.0"); });
+            MapPair::missing = true;
+            pair.run(20);
+            check(pair.guest.map_need.has_value(), "Missing map did not offer a download");
+            pair.guest.map_need.reset();
+            MapPair::missing = false;
+        }
+        pair.run(20);
+        const auto accepted = map_load_submitted_at();
+        const auto deadline = pair.guest.map_fetch_deadline;
+        check(accepted && MapPair::loads == 1, "Map load was not queued");
+        MapPair::missing = true;
+        if (downloadable) {
+            hold_map_load(true, "Team-Map-1.0.0");
+            pair.run(20);
+            check(pair.guest.mode == Mode::join && pair.guest.map_load_submitted && !pair.guest.map_need &&
+                      map_load_submitted_at() == accepted && pair.guest.map_fetch_deadline == deadline,
+                  "Applying files ended the load or restarted the download");
+            hold_map_load(false, "");
+        }
+        pair.run(20);
+        check(pair.guest.mode == Mode::off && pair.guest.leave_notice.find("Beach") != std::string::npos &&
+                  pair.guest.leave_notice.find("join again") != std::string::npos,
+              "A map that disappeared after submission left the guest waiting");
+        check(!pair.guest.map_need && !pair.guest.rejoin && !map_load_submitted_at() && MapPair::loads == 1,
+              "A failed load left another download or load pending");
+        map_package_lookup.store(nullptr);
+    }
     {
         MapPair pair;
         pair.run(20);
@@ -2636,6 +2667,30 @@ void map_checks() {
               "Map fetch survived its exact deadline");
         map_package_lookup.store(nullptr);
     }
+    for (bool late_hello : {false, true}) {
+        map_package_lookup.store(+[](std::string_view) { return std::string("Team-Map-1.0.0"); });
+        MapPair pair;
+        MapPair::missing = true;
+        pair.run(8);
+        const auto id = pair.guest.transport.status().local_id;
+        const auto *remote = find_peer(pair.host, id);
+        check(remote && !remote->handshaken && remote->fetching_since, "No initial map request reported the download");
+        const auto first = remote->fetching_since;
+        const auto deadline = pair.guest.map_fetch_deadline;
+        MapPair::missing = false;
+        pair.run(60); // Accept between map requests, then poll the loader several more times.
+        const auto accepted = map_load_submitted_at();
+        check(accepted && pair.guest.join_started == accepted && deadline && pair.guest.map_fetch_deadline == deadline &&
+                  MapPair::loads == 1 && remote->connected_at == accepted + network_tick_us && remote->fetching_since == first,
+              "The final map request missed acceptance or a later poll restarted a timer");
+        pair.current = pair.host.map_name;
+        pair.run(1);
+        const auto limit = remote->connected_at + map_fetch_policy::map_load_us;
+        networking(pair.host, pair.host_frame, limit + (late_hello ? 1 : 0));
+        remote = find_peer(pair.host, id);
+        check(late_hello ? !remote : remote && remote->handshaken, "Admission ignored the load deadline");
+        map_package_lookup.store(nullptr);
+    }
     {
         map_package_lookup.store(+[](std::string_view) { return std::string("Team-Map-1.0.0"); });
         MapPair pair;
@@ -2650,6 +2705,7 @@ void map_checks() {
         pair.guest.map = map_hash(pair.current);
         pair.guest.map_name = pair.current;
         find_peer(pair.guest, pair.host.host_id)->last_packet = now; // ongoing metadata heartbeats
+        guest_fetching(*find_peer(pair.host, pair.guest.transport.status().local_id), now - network_tick_us);
         check(pair.guest.map_fetch_deadline == deadline,
               "Native loading completion prematurely discarded the join deadline");
         networking(pair.guest, pair.host_frame, now);
@@ -2744,8 +2800,8 @@ struct TravelSimulation {
     }
     static MapLoadResult loader(std::string_view destination, bool submitted, std::string &) {
         // Even if later polls keep returning the queued status, acceptance is a single event.
-        if (submitted) return MapLoadResult::queued;
         if (active->fetching) return MapLoadResult::missing;
+        if (submitted) return MapLoadResult::queued;
         active->queued[node] = destination;
         active->ready[node] = false;
         ++active->loads[node];
@@ -2816,8 +2872,22 @@ void travel_checks() {
         check(!decode(std::span(encoded.data(), i)), "Truncated transition accepted");
     encoded[packet_header_size + 32] = 2;
     check(!decode(encoded), "Invalid transition flag accepted");
-    enum class Fetch { map_only, plugins_only, both, stalled_map, late_map };
-    for (const auto fetch : {Fetch::map_only, Fetch::plugins_only, Fetch::both, Fetch::stalled_map, Fetch::late_map}) {
+    {
+        TravelSimulation test(2);
+        auto &guest = *test.sim.nodes[1];
+        begin_host_world(*test.sim.nodes[0], test.city, test.sim.now);
+        test.current[0] = test.city;
+        test.run(20);
+        check(guest.travelling && guest.map_load_submitted, "Guest did not queue the destination");
+        test.fetching = true;
+        test.run(20);
+        check(guest.mode == Mode::off && guest.leave_notice.find("City") != std::string::npos &&
+                  !guest.map_need && test.loads[1] == 1,
+              "A missing destination after submission left the guest in travel");
+    }
+    enum class Fetch { map_only, plugins_only, both };
+    enum class Finish { before, at, after, stalled, delayed_message };
+    const auto check_load = [](Fetch fetch, Finish finish, bool late_download = false) {
         // A member who is already in the room fetches the next map or its plugins. This path has
         // a handshaken host peer, unlike the initial download in map_checks.
         TravelSimulation test(2);
@@ -2844,8 +2914,8 @@ void travel_checks() {
             check(!guest.plugins_ready && guest.fetching_with_map == (fetch == Fetch::both),
                   "The plugin download included the wrong map request");
         // Keep exchanging readiness messages for longer than the six-minute load limit.
-        const auto end_fetch = fetch == Fetch::late_map ? deadline - 15 * map_fetch_policy::second_us
-                                                       : test.sim.now + 380 * map_fetch_policy::second_us;
+        const auto end_fetch = late_download ? deadline - 15 * map_fetch_policy::second_us
+                                             : test.sim.now + 380 * map_fetch_policy::second_us;
         while (test.sim.now < end_fetch) {
             test.sim.now += 4 * map_fetch_policy::second_us;
             test.run(1);
@@ -2872,33 +2942,56 @@ void travel_checks() {
         map_package_lookup.store(nullptr);
         // No further gameplay updates during loading. A late download still has the
         // original thirty-minute deadline even when it leaves less than six minutes.
-        if (fetch == Fetch::late_map || fetch == Fetch::stalled_map) {
-            const bool late = fetch == Fetch::late_map;
-            const auto limit = late ? deadline : accepted + map_fetch_policy::map_load_us;
-            const auto host_limit = late ? first_notice + map_fetch_policy::session_us : notice + map_fetch_policy::map_load_us;
-            test.sim.now = limit - network_tick_us - (late ? 1 : 0);
+        const auto limit = late_download ? deadline : accepted + map_fetch_policy::map_load_us;
+        const auto host_limit = late_download ? first_notice + map_fetch_policy::session_us : notice + map_fetch_policy::map_load_us;
+        const auto host_end = host_limit + (late_download ? 0 : 1);
+        if (finish == Finish::stalled) {
+            test.sim.now = limit - network_tick_us - (late_download ? 1 : 0);
             test.run(1);
             test.connected();
             check(guest.travel_started == accepted && guest.map_fetch_deadline == deadline && test.loads[1] == 1,
                   "Waiting for native loading restarted a timer or queued the map again");
             // Run the host on its own at the boundary and just past it.
-            const auto host_end = host_limit + (late ? 0 : 1);
             networking(host, test.sim.local, host_end - 1);
             check(find_peer(host, guest_id) != nullptr, "Host dropped a guest before its deadline");
             networking(host, test.sim.local, host_end);
             check(!find_peer(host, guest_id), "Host extended the guest's deadline");
-            const auto guest_end = limit + (late ? 0 : 1);
+            const auto guest_end = limit + (late_download ? 0 : 1);
             prepare_join_map(guest, false, test.current[1], TravelSimulation::loader, guest_end);
             if (guest.mode != Mode::off) observe_local_world(guest, NativeFrame{}, test.current[1], guest_end);
             check(guest.mode == Mode::off, "A stalled native load outlasted its deadline");
-            continue;
+            return;
         }
-        test.sim.now = accepted + map_fetch_policy::map_load_us - 500000 - network_tick_us;
+        // Make readiness and expiry compete on the same update. Only the six-minute
+        // allowance includes its last microsecond. The overall deadline is exclusive.
+        const auto ready_at = finish == Finish::at ? limit : finish == Finish::after ? limit + 1 : limit - 1;
+        test.sim.now = ready_at - network_tick_us;
         test.finish(1);
+        test.run(1);
+        if (finish == Finish::after || (finish == Finish::at && late_download)) {
+            check(guest.mode == Mode::off, "Late local readiness retired an expired timer");
+            return;
+        }
+        check(guest.mode == Mode::join && !guest.travelling && !guest.map_fetch_deadline,
+              "On-time local readiness did not complete travel");
+        if (finish == Finish::delayed_message) {
+            networking(host, test.sim.local, host_end);
+            check(!find_peer(host, guest_id), "A late readiness message retired the host's timer");
+            return;
+        }
         test.run(60);
         test.connected();
-        check(!guest.travelling && !guest.map_fetch_deadline, "Completed travel kept the download deadline");
+        check(remote->world_ready && !remote->travel_since, "The host rejected on-time readiness");
+    };
+    for (const auto fetch : {Fetch::map_only, Fetch::plugins_only, Fetch::both})
+        for (const auto finish : {Finish::before, Finish::at, Finish::after})
+            check_load(fetch, finish);
+    for (bool late_download : {false, true}) {
+        check_load(Fetch::map_only, Finish::stalled, late_download);
+        check_load(Fetch::map_only, Finish::delayed_message, late_download);
     }
+    check_load(Fetch::map_only, Finish::before, true);
+    check_load(Fetch::map_only, Finish::at, true);
     for (const unsigned count : {2U, 8U}) {
         TravelSimulation test(count);
         auto &host = *test.sim.nodes[0];
